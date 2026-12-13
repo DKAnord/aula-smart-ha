@@ -88,7 +88,15 @@ class AulaSmartConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 vol.Required(CONF_ENGINE_URL, default=self._engine_url): str,
             }
         )
-        return self.async_show_form(step_id="user", data_schema=schema, errors=errors)
+        return self.async_show_form(
+            step_id="user",
+            data_schema=schema,
+            errors=errors,
+            description_placeholders={
+                "addon_url": "https://my.home-assistant.io/redirect/supervisor_add_addon_repository/?repository_url=https%3A%2F%2Fgithub.com%2FDKAnord%2Faula-local-engine",
+                "docker_url": "https://github.com/DKAnord/aula-local-engine",
+            },
+        )
 
     async def async_step_children(
         self, user_input: dict[str, Any] | None = None

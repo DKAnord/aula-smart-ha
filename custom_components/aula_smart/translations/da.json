@@ -3,7 +3,7 @@
     "step": {
       "user": {
         "title": "Forbind til Aula Local Engine",
-        "description": "Angiv URL til din lokale aula-local-engine Add-on eller Docker-container (100 % lokalt, ingen AI API-nøgler).",
+        "description": "Angiv URL til din lokale aula-local-engine Add-on eller Docker-container (100 % lokalt, ingen cloud-AI). Ikke installeret endnu? [Tilføj Aula Local Engine i Home Assistant (1 klik)]({addon_url}) eller kør i [Docker]({docker_url}). Motoren kører den danske skole-parser i sin egen container, så Home Assistant Core forbliver let og stabil.",
         "data": {
           "engine_url": "Engine URL"
         },

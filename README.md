@@ -29,6 +29,9 @@ Gør dine eksisterende [`scaarup/aula`](https://github.com/scaarup/aula)-sensore
 ### Forudsætning
 Du har allerede [`scaarup/aula`](https://github.com/scaarup/aula) installeret og kørende i Home Assistant.
 
+> **Hvorfor 2 dele (Add-on + HACS-integration)?**
+> HACS kan kun installere Python-integrationer i Home Assistant Core, mens den danske sprogmotor (`skole-parser`) og valgfri PDF/OCR kører i Node.js/TypeScript. Ved at lægge motoren i sin egen lille Add-on/Docker-container (samme model som f.eks. Frigate, Whisper og Music Assistant) deler vi nøjagtig samme open-source parser uden dobbelt vedligeholdelse, og tung PDF-/OCR-analyse blokerer aldrig Home Assistant Core.
+
 ### Trin 1 - Installér den lokale motor (`aula-local-engine`)
 
 **Home Assistant OS (1-klik Add-on):**
