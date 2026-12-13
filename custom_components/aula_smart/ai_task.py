@@ -99,6 +99,10 @@ def extract_source_text(instructions: str) -> tuple[str, str | None]:
             return "\n\n".join(content_blocks), subject_hint
         if subject_hint:
             return subject_hint, subject_hint
+        # Prompt declared <<<TAG ... TAG>>> delimiters, but contained 0 real
+        # data blocks (e.g. a quiet day with no posts). Never fall back to
+        # parsing the surrounding prompt instructions as school content.
+        return "", None
 
     # 2. Triple-quoted blocks ("""...""")
     subject_match = _SUBJECT_LINE_RE.search(raw)
@@ -189,7 +193,12 @@ def _normalize_hhmm(raw: str) -> str:
 
 def _extract_times(action: dict[str, Any]) -> tuple[str, str]:
     """Extract optional HH:MM start/end time from an engine action."""
-    for candidate in (action.get("time"), action.get("quote"), action.get("title")):
+    for candidate in (
+        action.get("time"),
+        action.get("timePlace"),
+        action.get("quote"),
+        action.get("title"),
+    ):
         text = str(candidate or "")
         if not text:
             continue
@@ -318,8 +327,12 @@ def shape_structured_response(
     )
     if is_relevant:
         summary_text = _format_plain_summary(actions)
-    elif not has_relevance_field and source_excerpt:
-        summary_text = source_excerpt[:220]
+    elif not has_relevance_field:
+        summary_text = (
+            source_excerpt[:220]
+            if source_excerpt
+            else "Der er ingen nye opslag eller konkrete punkter i dag."
+        )
     else:
         summary_text = ""
     handling_text = _format_handling_line(actions, husk, parent_tasks)
@@ -458,12 +471,19 @@ class AulaLocalAITaskEntity(
                 ).isoformat()
         try:
             if source_text:
+                combined_text = (
+                    f"{subject_hint}\n\n{source_text}"
+                    if subject_hint and subject_hint.lower() not in source_text.lower()
+                    else source_text
+                )
                 payload: dict[str, Any] = {
-                    "text": source_text,
+                    "text": combined_text,
                     "today": parse_today_iso,
                     "source": "prose" if is_weekplan else "post",
                     "useOnnxGate": use_onnx,
                 }
+                if not is_weekplan:
+                    payload["publishedDateIso"] = today_iso
                 if subject_hint:
                     payload["subjectHint"] = subject_hint
                 parsed = await self.coordinator.client.async_parse_text(payload)

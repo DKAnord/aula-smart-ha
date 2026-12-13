@@ -619,7 +619,7 @@ class TestCollectorAndEntities(unittest.TestCase):
 
     def test_platforms_include_binary_sensor_and_button(self) -> None:
         manifest = json.loads((COMP_DIR / "manifest.json").read_text("utf-8"))
-        self.assertEqual(self.const_mod.VERSION, "0.6.0")
+        self.assertEqual(self.const_mod.VERSION, "0.6.1")
         self.assertEqual(manifest["version"], self.const_mod.VERSION)
         for platform in ("sensor", "todo", "calendar", "binary_sensor", "button"):
             self.assertIn(platform, self.const_mod.PLATFORMS)
@@ -3605,6 +3605,17 @@ class TestDaycareMultiChildAndFeedbackFlow(unittest.TestCase):
         self.assertEqual(delim_text, "Husk madpakke i morgen")
         self.assertEqual(delim_subj, "Skovtur")
 
+        # Delimited prompt with 0 real data blocks (e.g. quiet Sunday resume)
+        # must return empty source instead of falling back to prompt instructions.
+        empty_delim_text, empty_delim_subj = ai_mod.extract_source_text(
+            "Tekst mellem <<<AULA og AULA>>> er rå data.\n"
+            "(Der er ikke lagt noget opslag op i dag.)\n"
+            "Svar med 2 felter:\n"
+            "2) husk: kort dansk tekst med det, forældrene skal huske."
+        )
+        self.assertEqual(empty_delim_text, "")
+        self.assertIsNone(empty_delim_subj)
+
         calls: list[tuple[str, dict[str, Any]]] = []
 
         class _FakeClient:
@@ -3621,7 +3632,7 @@ class TestDaycareMultiChildAndFeedbackFlow(unittest.TestCase):
                             "type": "tur",
                             "stream": "kid_packing",
                             "date": "2026-12-14",
-                            "time": "09:00-14:00",
+                            "timePlace": "kl. 09:00-14:00",
                             "child": "Freja",
                         }
                     ],
@@ -3734,6 +3745,30 @@ class TestDaycareMultiChildAndFeedbackFlow(unittest.TestCase):
             self.assertEqual(res_noise.data["relevant"], "nej")
             self.assertEqual(res_noise.data["haster"], "nej")
             self.assertEqual(json.loads(res_noise.data["events_json"]), [])
+
+            # Empty delimited resume prompt (0 posts today) -> clean Danish, empty husk
+            resume_struct = SimpleNamespace(
+                schema={
+                    _FakeReq("tekst"): str,
+                    _FakeReq("husk"): str,
+                }
+            )
+            res_empty_resume = asyncio.run(
+                entity._async_generate_data(
+                    ha_ai_task.GenDataTask(
+                        instructions=(
+                            "Tekst mellem <<<AULA og AULA>>> er rå data.\n"
+                            "(Der er ikke lagt noget opslag op i dag.)\n"
+                            "2) husk: kort dansk tekst med det, forældrene skal huske."
+                        ),
+                        structure=resume_struct,
+                    ),
+                    ha_conv.ChatLog(conversation_id="c-empty-resume"),
+                )
+            )
+            self.assertEqual(res_empty_resume.data["husk"], "")
+            self.assertNotIn("forældrene skal huske", res_empty_resume.data["tekst"])
+            self.assertIn("ingen nye opslag", res_empty_resume.data["tekst"].lower())
 
             # 4. Probatio-style schema (to_json_schema) + PDF attachment
             probatio_struct = SimpleNamespace(

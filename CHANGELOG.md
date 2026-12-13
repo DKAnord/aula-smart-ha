@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.6.1 - Lokal `ai_task`-hærdning (tomme opslagsdage, emne-kontekst og klokkeslæt)
+
+- **Lokal `ai_task` (`ai_task.aula_smart_local_lokal_skole_parser`):**
+  - Undgår fallback til prompt-instruktioner på stille dage med `0` `<<<TAG ... TAG>>>`-datablokke (returnerer rent dansk svar og tomt `husk`-felt).
+  - Sender besked-emne (`subjectHint`) samt `publishedDateIso` med til `skole-parser` og udtrækker start-/sluttidspunkter fra `timePlace` til `events_json` (`start`, `slut`, `hele_dagen`).
+
 ## 0.6.0 - Papir & Ler-redesign, Aula-udfald fail-safe, DIY-entiteter & hærdning
 
 - **Papir & Ler-redesign af `custom:aula-smart-card`:**

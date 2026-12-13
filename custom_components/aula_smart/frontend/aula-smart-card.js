@@ -1,5 +1,5 @@
 /**
- * Aula Smart Card v0.6.0 — bundled zero-config Lovelace card for DKAnord/aula-smart-ha.
+ * Aula Smart Card v0.6.1 — bundled zero-config Lovelace card for DKAnord/aula-smart-ha.
  * Complete Local School & Daycare Experience in HA:
  * - Circadian header + smart weekend/next-school-day rollover + quick actions (🔍 📷 ↻)
  * - Adaptive zero-orphan 1–4+ child status strip + Daycare Sleep chip (💤)
@@ -13,7 +13,7 @@
  * - Instant 0 ms local search across actions, posts, weekplans, schedule & birthdays
  * - 100% pick-and-choose Visual Card Editor (getConfigForm) & HA Sections auto-height
  */
-const CARD_VERSION = "0.6.0";
+const CARD_VERSION = "0.6.1";
 
 const SVG_ICONS = {
   backpack: `<svg class="svg-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 6V5a3 3 0 0 1 6 0v1"/><rect x="5" y="6" width="14" height="15" rx="4"/><path d="M9 12h6"/><rect x="8.5" y="14.5" width="7" height="4" rx="1.2"/></svg>`,
