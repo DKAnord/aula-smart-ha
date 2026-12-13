@@ -100,6 +100,7 @@ Du behøver **ikke** bruge det medfølgende custom card. Integrationen opretter 
 | `todo.aula_smart_local_foraeldreopgaver` | Afkrydsbar forældreopgaveliste | Med frist, MobilePay Box, SMS-nummer og kildecitat |
 | `calendar.aula_smart_local_skolekalender` | Indbygget HA-kalender | Ture, deadlines, fødselsdage og skemaændringer (0 synk-scripts, 0 dubletter) |
 | `button.aula_smart_local_opdater_nu` | Knap (`mdi:refresh`) | 1-klik øjeblikkelig lokal genanalyse |
+| `ai_task.aula_smart_local_lokal_skole_parser` | Lokal `ai_task`-entitet (HA 2025.8+) | Kan vælges i HA's `ai_task.generate_data` i automationer, scripts og andre integrationer til lokal dansk tekstanalyse og PDF-/billed-OCR - 0 cloud-AI |
 
 > **Fail-safe ved Aula-udfald:** Hvis Aula-integrationen midlertidigt går `unavailable` (f.eks. ved Aula-vedligeholdelse), beholder alle entiteter automatisk sidste kendte pakkeliste, børnestatus og skema i stedet for at nulstille til `0`, og sætter `source_unavailable: true` på sensorerne.
 

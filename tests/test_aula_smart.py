@@ -317,6 +317,51 @@ def _install_ha_stubs() -> None:
     cal_mod.CalendarEntity = CalendarEntity
     cal_mod.CalendarEvent = CalendarEvent
 
+    ai_task_mod = types.ModuleType("homeassistant.components.ai_task")
+    conv_mod = types.ModuleType("homeassistant.components.conversation")
+
+    class AITaskEntityFeature:
+        GENERATE_DATA = 1
+        SUPPORT_ATTACHMENTS = 2
+
+    class AITaskEntity:
+        entity_id = "ai_task.aula_smart_local_lokal_skole_parser"
+
+    @dataclass
+    class GenDataTask:
+        name: str = ""
+        instructions: str = ""
+        structure: Any = None
+        attachments: Any = None
+
+    @dataclass
+    class GenDataTaskResult:
+        conversation_id: str = ""
+        data: Any = None
+
+    ai_task_mod.AITaskEntity = AITaskEntity
+    ai_task_mod.AITaskEntityFeature = AITaskEntityFeature
+    ai_task_mod.GenDataTask = GenDataTask
+    ai_task_mod.GenDataTaskResult = GenDataTaskResult
+
+    @dataclass
+    class AssistantContent:
+        agent_id: str = ""
+        content: str = ""
+
+    class ChatLog:
+        def __init__(self, conversation_id: str = "conv-1", content=None):
+            self.conversation_id = conversation_id
+            self.content = list(content or [])
+
+        def async_add_assistant_content_without_tools(self, msg):
+            self.content.append(msg)
+
+    conv_mod.AssistantContent = AssistantContent
+    conv_mod.ChatLog = ChatLog
+    comp.ai_task = ai_task_mod
+    comp.conversation = conv_mod
+
     class DeviceEntryType:
         SERVICE = "service"
 
@@ -426,6 +471,8 @@ def _install_ha_stubs() -> None:
         ("homeassistant.components.button", btn_mod),
         ("homeassistant.components.todo", todo_mod),
         ("homeassistant.components.calendar", cal_mod),
+        ("homeassistant.components.ai_task", ai_task_mod),
+        ("homeassistant.components.conversation", conv_mod),
         ("homeassistant.components.websocket_api", ws_mod),
         ("homeassistant.components.http", http_mod),
         ("homeassistant.config_entries", cfg_entries),
@@ -3531,6 +3578,188 @@ class TestDaycareMultiChildAndFeedbackFlow(unittest.TestCase):
 
         changelog = (REPO_ROOT / "CHANGELOG.md").read_text("utf-8")
         self.assertNotIn("192." + "168.", changelog.lower())
+
+    def test_local_ai_task_entity_text_structured_and_attachments(self) -> None:
+        """Local ai_task entity parses plain text, Voluptuous/Probatio schemas, and PDF attachments."""
+        import tempfile
+        from types import SimpleNamespace
+        from homeassistant.components import ai_task as ha_ai_task, conversation as ha_conv
+
+        ai_mod = _load_submodule("ai_task")
+
+        # 1. Quoted-block extraction avoids prompt boilerplate false positives
+        extracted, subj = ai_mod.extract_source_text(
+            'Analyser teksten. Emne: Skovtur i morgen\n"""Husk madpakke og gummistøvler kl. 09:00-14:00"""'
+        )
+        self.assertEqual(extracted, "Husk madpakke og gummistøvler kl. 09:00-14:00")
+        self.assertEqual(subj, "Skovtur i morgen")
+
+        calls: list[tuple[str, dict[str, Any]]] = []
+
+        class _FakeClient:
+            async def async_parse_text(self, payload: dict[str, Any]) -> dict[str, Any]:
+                calls.append(("text", payload))
+                if "god weekend" in payload["text"].lower():
+                    return {"ok": True, "actions": [], "husk": [], "parentTasks": []}
+                return {
+                    "ok": True,
+                    "actions": [
+                        {
+                            "id": "a1",
+                            "title": "Husk madpakke og gummistøvler",
+                            "type": "tur",
+                            "stream": "kid_packing",
+                            "date": "2026-12-14",
+                            "time": "09:00-14:00",
+                            "child": "Freja",
+                        }
+                    ],
+                    "husk": [
+                        {
+                            "id": "a1",
+                            "title": "Husk madpakke og gummistøvler",
+                            "type": "tur",
+                            "stream": "kid_packing",
+                            "date": "2026-12-14",
+                        }
+                    ],
+                    "parentTasks": [],
+                }
+
+            async def async_parse_document(self, **kwargs: Any) -> dict[str, Any]:
+                calls.append(("doc", kwargs))
+                return {
+                    "ok": True,
+                    "actions": [
+                        {
+                            "id": "d1",
+                            "title": "Aflevér tilmeldingsseddel",
+                            "type": "svarfrist",
+                            "stream": "parent_task",
+                            "deadline": "2026-12-16",
+                        }
+                    ],
+                    "husk": [],
+                    "parentTasks": [
+                        {
+                            "id": "d1",
+                            "title": "Aflevér tilmeldingsseddel",
+                            "type": "svarfrist",
+                            "stream": "parent_task",
+                            "deadline": "2026-12-16",
+                        }
+                    ],
+                }
+
+        coord = SimpleNamespace(
+            engine_client=_FakeClient(),
+            _opt=lambda _k, default=None: default,
+        )
+        entry = SimpleNamespace(entry_id="entry_ai")
+        entity = ai_mod.AulaLocalAITaskEntity(coord, entry)
+        entity.hass = SimpleNamespace(
+            async_add_executor_job=lambda fn, *args: asyncio.sleep(0, result=fn(*args))
+        )
+
+        # 2. Unstructured call -> factual Danish summary + chat_log assistant content
+        chat_log = ha_conv.ChatLog(conversation_id="c-plain")
+        res_plain = asyncio.run(
+            entity._async_generate_data(
+                ha_ai_task.GenDataTask(instructions='"""Husk madpakke i morgen"""'),
+                chat_log,
+            )
+        )
+        self.assertEqual(res_plain.conversation_id, "c-plain")
+        self.assertIn("Husk madpakke og gummistøvler", res_plain.data)
+        self.assertEqual(len(chat_log.content), 1)
+
+        # 3. Structured Voluptuous-style schema with ja/nej + events_json
+        class _FakeReq:
+            def __init__(self, key):
+                self.schema = key
+
+        _FakeReq.__name__ = "Required"
+        vol_struct = SimpleNamespace(
+            schema={
+                _FakeReq("relevant"): str,
+                _FakeReq("haster"): str,
+                _FakeReq("resume"): str,
+                _FakeReq("handling"): str,
+                _FakeReq("events_json"): str,
+            }
+        )
+        orig_now = sys.modules["homeassistant.util.dt"].now
+        sys.modules["homeassistant.util.dt"].now = lambda: datetime(2026, 12, 13, 12, 0)
+        try:
+            res_struct = asyncio.run(
+                entity._async_generate_data(
+                    ha_ai_task.GenDataTask(
+                        instructions='Emne: Skovtur\n"""Husk madpakke i morgen"""',
+                        structure=vol_struct,
+                    ),
+                    ha_conv.ChatLog(conversation_id="c-struct"),
+                )
+            )
+            self.assertEqual(res_struct.data["relevant"], "ja")
+            self.assertEqual(res_struct.data["haster"], "ja")
+            self.assertIn("Husk madpakke", res_struct.data["handling"])
+            ev_list = json.loads(res_struct.data["events_json"])
+            self.assertEqual(len(ev_list), 1)
+            self.assertEqual(ev_list[0]["dato"], "2026-12-14")
+            self.assertEqual(ev_list[0]["start"], "09:00")
+            self.assertEqual(ev_list[0]["slut"], "14:00")
+            self.assertEqual(ev_list[0]["barn"], "Freja")
+
+            # Noise text -> relevant == "nej", empty events_json
+            res_noise = asyncio.run(
+                entity._async_generate_data(
+                    ha_ai_task.GenDataTask(
+                        instructions='"""God weekend til alle i klassen!"""',
+                        structure=vol_struct,
+                    ),
+                    ha_conv.ChatLog(conversation_id="c-noise"),
+                )
+            )
+            self.assertEqual(res_noise.data["relevant"], "nej")
+            self.assertEqual(res_noise.data["haster"], "nej")
+            self.assertEqual(json.loads(res_noise.data["events_json"]), [])
+
+            # 4. Probatio-style schema (to_json_schema) + PDF attachment
+            probatio_struct = SimpleNamespace(
+                to_json_schema=lambda: {
+                    "type": "object",
+                    "properties": {
+                        "relevant": {"type": "boolean"},
+                        "urgent": {"type": "boolean"},
+                        "summary": {"type": "string"},
+                        "events": {"type": "array"},
+                    },
+                    "required": ["relevant", "summary"],
+                }
+            )
+            with tempfile.NamedTemporaryFile(suffix=".pdf", delete=False) as tmp:
+                tmp.write(b"%PDF-1.4 dummy")
+                tmp_path = tmp.name
+            try:
+                res_doc = asyncio.run(
+                    entity._async_generate_data(
+                        ha_ai_task.GenDataTask(
+                            instructions="",
+                            structure=probatio_struct,
+                            attachments=[SimpleNamespace(path=tmp_path, mime_type="application/pdf")],
+                        ),
+                        ha_conv.ChatLog(conversation_id="c-doc"),
+                    )
+                )
+            finally:
+                Path(tmp_path).unlink(missing_ok=True)
+            self.assertIs(res_doc.data["relevant"], True)
+            self.assertIs(res_doc.data["urgent"], False)
+            self.assertIn("Aflevér tilmeldingsseddel", res_doc.data["summary"])
+            self.assertEqual(len(res_doc.data["events"]), 1)
+            self.assertEqual(res_doc.data["events"][0]["date"], "2026-12-16")
+        finally:
+            sys.modules["homeassistant.util.dt"].now = orig_now
 
 
 if __name__ == "__main__":

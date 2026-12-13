@@ -1,0 +1,456 @@
+"""Local AI Task entity powered by aula-local-engine (skole-parser).
+
+Exposes a 100 % local, zero-cloud Home Assistant ``ai_task`` entity on HA
+versions that provide ``homeassistant.components.ai_task``. Any Home Assistant
+automation, script, or companion integration can point ``ai_task.generate_data``
+at this entity to analyze Danish school and daycare text (or attached PDF/image
+slips) without sending children's data to cloud AI providers.
+"""
+
+from __future__ import annotations
+
+from datetime import date, timedelta
+import json
+import logging
+import mimetypes
+from pathlib import Path
+import re
+from typing import Any
+
+from homeassistant.components import ai_task, conversation
+from homeassistant.config_entries import ConfigEntry
+from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers.entity_platform import AddEntitiesCallback
+from homeassistant.helpers.update_coordinator import CoordinatorEntity
+from homeassistant.util import dt as dt_util
+
+from .const import (
+    CONF_USE_ONNX_GATE,
+    DOMAIN,
+    MAX_MEDIA_FILE_BYTES,
+    VERSION,
+)
+from .coordinator import AulaSmartCoordinator
+from .engine_client import EngineConnectionError
+
+_LOGGER = logging.getLogger(__name__)
+
+_TRIPLE_QUOTED_RE = re.compile(r'"""(.*?)"""', re.DOTALL)
+_SUBJECT_LINE_RE = re.compile(r"(?im)\b(?:emne|subject|titel)\s*:\s*([^\n\"]+)")
+_TIME_RANGE_RE = re.compile(r"\b(\d{1,2}[:.]\d{2})\s*[-–]\s*(\d{1,2}[:.]\d{2})\b")
+_SINGLE_TIME_RE = re.compile(r"\b(\d{1,2}[:.]\d{2})\b")
+
+_PACKING_TYPES = frozenset({"pak", "madpakke", "tøj", "udstyr", "bibliotek", "tur"})
+
+
+def extract_source_text(instructions: str) -> tuple[str, str | None]:
+    """Extract the actual Danish source text and optional subject hint.
+
+    When callers wrap raw school/daycare text inside triple quotes
+    (``\"\"\"...\"\"\"``), only those quoted sections are parsed so surrounding
+    prompt instructions never trigger false positives in ``skole-parser``.
+    """
+    raw = (instructions or "").strip()
+    if not raw:
+        return "", None
+
+    subject_hint: str | None = None
+    subject_match = _SUBJECT_LINE_RE.search(raw)
+    if subject_match:
+        candidate = subject_match.group(1).strip()
+        if candidate and not candidate.startswith('"""'):
+            subject_hint = candidate[:160]
+
+    quoted_blocks = [
+        block.strip()
+        for block in _TRIPLE_QUOTED_RE.findall(raw)
+        if block and block.strip()
+    ]
+    if quoted_blocks:
+        return "\n\n".join(quoted_blocks), subject_hint
+
+    return raw, subject_hint
+
+
+def _inspect_structure(structure: Any) -> dict[str, dict[str, Any]]:
+    """Extract field metadata from a Voluptuous, Probatio, or dict schema."""
+    fields: dict[str, dict[str, Any]] = {}
+    if structure is None:
+        return fields
+
+    # 1. Probatio or JSON-Schema-capable objects
+    to_json_schema = getattr(structure, "to_json_schema", None)
+    if callable(to_json_schema):
+        try:
+            js = to_json_schema()
+        except Exception:  # noqa: BLE001
+            js = None
+        if isinstance(js, dict) and isinstance(js.get("properties"), dict):
+            req_set = set(js.get("required") or [])
+            for name, prop in js["properties"].items():
+                prop_dict = prop if isinstance(prop, dict) else {}
+                fields[str(name)] = {
+                    "type": str(prop_dict.get("type") or "string").lower(),
+                    "required": name in req_set,
+                }
+            if fields:
+                return fields
+
+    # 2. Voluptuous Schema or plain dict
+    schema_dict = getattr(structure, "schema", structure)
+    if isinstance(schema_dict, dict):
+        for raw_key, raw_val in schema_dict.items():
+            name = str(getattr(raw_key, "schema", raw_key))
+            is_required = type(raw_key).__name__ == "Required"
+            ftype = _infer_field_type(raw_val)
+            fields[name] = {"type": ftype, "required": is_required}
+    return fields
+
+
+def _infer_field_type(validator: Any) -> str:
+    """Infer a coarse JSON type name from a Voluptuous/HA selector validator."""
+    if validator is bool:
+        return "boolean"
+    if validator in (int, float):
+        return "number"
+    if validator is list or isinstance(validator, list):
+        return "array"
+    if isinstance(validator, dict):
+        if "boolean" in validator:
+            return "boolean"
+        if "number" in validator:
+            return "number"
+        if "object" in validator:
+            return "object"
+    return "string"
+
+
+def _normalize_hhmm(raw: str) -> str:
+    parts = raw.replace(".", ":").split(":")
+    if len(parts) != 2:
+        return ""
+    try:
+        h, m = int(parts[0]), int(parts[1])
+    except ValueError:
+        return ""
+    if 0 <= h <= 23 and 0 <= m <= 59:
+        return f"{h:02d}:{m:02d}"
+    return ""
+
+
+def _extract_times(action: dict[str, Any]) -> tuple[str, str]:
+    """Extract optional HH:MM start/end time from an engine action."""
+    for candidate in (action.get("time"), action.get("quote"), action.get("title")):
+        text = str(candidate or "")
+        if not text:
+            continue
+        rng = _TIME_RANGE_RE.search(text)
+        if rng:
+            return _normalize_hhmm(rng.group(1)), _normalize_hhmm(rng.group(2))
+        single = _SINGLE_TIME_RE.search(text)
+        if single:
+            return _normalize_hhmm(single.group(1)), ""
+    return "", ""
+
+
+def _action_due_date(action: dict[str, Any]) -> str:
+    for key in ("date", "deadline"):
+        val = str(action.get(key) or "").strip()
+        if len(val) >= 10:
+            return val[:10]
+    return ""
+
+
+def _format_plain_summary(actions: list[dict[str, Any]]) -> str:
+    """Build a crisp, factual Danish summary from extracted local actions."""
+    if not actions:
+        return "Ingen konkrete handlinger eller huskeliste-punkter fundet."
+    parts: list[str] = []
+    for action in actions[:6]:
+        title = str(action.get("title") or "").strip()
+        if not title:
+            continue
+        due = _action_due_date(action)
+        child = str(action.get("child") or "").strip()
+        prefix = f"{child}: " if child else ""
+        suffix = f" ({due})" if due else ""
+        parts.append(f"{prefix}{title}{suffix}")
+    return "; ".join(parts) if parts else "Ingen konkrete handlinger fundet."
+
+
+def _format_handling_line(
+    actions: list[dict[str, Any]],
+    husk: list[dict[str, Any]],
+    parent_tasks: list[dict[str, Any]],
+) -> str:
+    """Build a concise actionable summary string for notifications/packing."""
+    ordered = [*husk, *parent_tasks] or list(actions)
+    titles: list[str] = []
+    seen: set[str] = set()
+    for item in ordered:
+        title = str(item.get("title") or "").strip()
+        if not title:
+            continue
+        key = title.lower()
+        if key in seen:
+            continue
+        seen.add(key)
+        titles.append(title)
+        if len(titles) >= 4:
+            break
+    return ", ".join(titles)
+
+
+def _build_event_list(actions: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Convert dated skole-parser actions into normalized event dictionaries."""
+    events: list[dict[str, Any]] = []
+    seen: set[tuple[str, str]] = set()
+    for action in actions:
+        due = _action_due_date(action)
+        title = str(action.get("title") or "").strip()
+        if not due or not title:
+            continue
+        dedupe_key = (due, title.lower())
+        if dedupe_key in seen:
+            continue
+        seen.add(dedupe_key)
+        start, end = _extract_times(action)
+        atype = str(action.get("type") or "").lower()
+        medbring = (
+            title
+            if (action.get("stream") == "kid_packing" or atype in _PACKING_TYPES)
+            else ""
+        )
+        events.append(
+            {
+                "titel": title[:80],
+                "title": title[:80],
+                "dato": due,
+                "date": due,
+                "start": start,
+                "slut": end,
+                "medbring": medbring[:200],
+                "barn": str(action.get("child") or "").strip(),
+                "type": atype,
+            }
+        )
+        if len(events) >= 8:
+            break
+    return events
+
+
+def shape_structured_response(
+    structure: Any,
+    *,
+    actions: list[dict[str, Any]],
+    husk: list[dict[str, Any]],
+    parent_tasks: list[dict[str, Any]],
+    today_iso: str,
+) -> dict[str, Any]:
+    """Map deterministic skole-parser results onto the requested task schema."""
+    fields = _inspect_structure(structure)
+    is_relevant = len(actions) > 0
+    try:
+        tomorrow_iso = (date.fromisoformat(today_iso) + timedelta(days=1)).isoformat()
+    except ValueError:
+        tomorrow_iso = today_iso
+    is_urgent = any(
+        (due := _action_due_date(a)) and today_iso <= due <= tomorrow_iso
+        for a in actions
+    )
+
+    summary_text = _format_plain_summary(actions) if is_relevant else ""
+    handling_text = _format_handling_line(actions, husk, parent_tasks)
+    events = _build_event_list(actions)
+
+    if not fields:
+        return {
+            "relevant": is_relevant,
+            "urgent": is_urgent,
+            "summary": summary_text,
+            "handling": handling_text,
+            "actions": actions,
+            "events": events,
+        }
+
+    out: dict[str, Any] = {}
+    for name, meta in fields.items():
+        low = name.lower()
+        ftype = meta.get("type", "string")
+        if low in ("relevant", "is_relevant", "actionable"):
+            out[name] = is_relevant if ftype == "boolean" else ("ja" if is_relevant else "nej")
+        elif low in ("haster", "urgent", "is_urgent"):
+            out[name] = is_urgent if ftype == "boolean" else ("ja" if is_urgent else "nej")
+        elif low in ("resume", "summary", "beskrivelse", "overblik", "tekst", "text"):
+            out[name] = summary_text
+        elif low in ("handling", "action", "medbring", "pak", "huskeliste", "packing"):
+            out[name] = handling_text
+        elif low.endswith("_json"):
+            out[name] = json.dumps(events, ensure_ascii=False)
+        elif low in ("events", "aftaler"):
+            out[name] = events if ftype != "string" else json.dumps(events, ensure_ascii=False)
+        elif low in ("actions", "items"):
+            out[name] = actions if ftype != "string" else json.dumps(actions, ensure_ascii=False)
+        elif low == "husk":
+            out[name] = husk if ftype != "string" else json.dumps(husk, ensure_ascii=False)
+        elif low in ("parent_tasks", "foraeldreopgaver"):
+            out[name] = (
+                parent_tasks
+                if ftype != "string"
+                else json.dumps(parent_tasks, ensure_ascii=False)
+            )
+        elif low in ("count", "antal", "action_count"):
+            out[name] = len(actions)
+        elif meta.get("required"):
+            out[name] = False if ftype == "boolean" else (0 if ftype == "number" else "")
+    return out
+
+
+def _read_attachment_bytes(path: Path) -> bytes:
+    """Read an attachment file up to MAX_MEDIA_FILE_BYTES on an executor thread."""
+    if not path.is_file():
+        raise HomeAssistantError(f"Attachment file not found: {path.name}")
+    size = path.stat().st_size
+    if size > MAX_MEDIA_FILE_BYTES:
+        raise HomeAssistantError(
+            f"Attachment exceeds maximum size of {MAX_MEDIA_FILE_BYTES // (1024 * 1024)} MB"
+        )
+    return path.read_bytes()
+
+
+async def async_setup_entry(
+    hass: HomeAssistant,
+    entry: ConfigEntry,
+    async_add_entities: AddEntitiesCallback,
+) -> None:
+    """Set up the local skole-parser AI Task entity."""
+    coordinator: AulaSmartCoordinator = hass.data[DOMAIN][entry.entry_id]
+    async_add_entities([AulaLocalAITaskEntity(coordinator, entry)])
+
+
+class AulaLocalAITaskEntity(
+    ai_task.AITaskEntity,
+    CoordinatorEntity[AulaSmartCoordinator],
+):
+    """100 % local AI Task entity backed by aula-local-engine (skole-parser)."""
+
+    _attr_has_entity_name = True
+    _attr_name = "Lokal skole-parser"
+    _attr_icon = "mdi:school-outline"
+    _attr_supported_features = (
+        ai_task.AITaskEntityFeature.GENERATE_DATA
+        | ai_task.AITaskEntityFeature.SUPPORT_ATTACHMENTS
+    )
+
+    def __init__(self, coordinator: AulaSmartCoordinator, entry: ConfigEntry) -> None:
+        CoordinatorEntity.__init__(self, coordinator)
+        self._entry = entry
+        self._attr_unique_id = f"{entry.entry_id}_local_skole_parser_ai_task"
+        self._attr_device_info = {
+            "identifiers": {(DOMAIN, entry.entry_id)},
+            "name": "Aula Smart (Local)",
+            "manufacturer": "Aula Smart (Local)",
+            "model": "skole-parser",
+            "sw_version": VERSION,
+        }
+
+    async def _async_generate_data(
+        self,
+        task: ai_task.GenDataTask,
+        chat_log: conversation.ChatLog,
+    ) -> ai_task.GenDataTaskResult:
+        """Analyze Danish school text or attached PDF/images 100 % locally."""
+        today_iso = dt_util.now().date().isoformat()
+        use_onnx = bool(self.coordinator._opt(CONF_USE_ONNX_GATE, False))
+
+        instructions = getattr(task, "instructions", "") or ""
+        if not instructions and getattr(chat_log, "content", None):
+            for msg in reversed(chat_log.content):
+                content = getattr(msg, "content", None)
+                if isinstance(content, str) and content.strip():
+                    instructions = content
+                    break
+
+        source_text, subject_hint = extract_source_text(instructions)
+        actions: list[dict[str, Any]] = []
+        husk: list[dict[str, Any]] = []
+        parent_tasks: list[dict[str, Any]] = []
+
+        try:
+            if source_text:
+                payload: dict[str, Any] = {
+                    "text": source_text,
+                    "today": today_iso,
+                    "source": "post",
+                    "useOnnxGate": use_onnx,
+                }
+                if subject_hint:
+                    payload["subjectHint"] = subject_hint
+                parsed = await self.coordinator.engine_client.async_parse_text(payload)
+                actions.extend(parsed.get("actions") or [])
+                husk.extend(parsed.get("husk") or [])
+                parent_tasks.extend(parsed.get("parentTasks") or [])
+
+            for attachment in getattr(task, "attachments", None) or []:
+                att_path = getattr(attachment, "path", None)
+                if not att_path:
+                    continue
+                path_obj = Path(att_path)
+                content_bytes = await self.hass.async_add_executor_job(
+                    _read_attachment_bytes, path_obj
+                )
+                mime_type = (
+                    getattr(attachment, "mime_type", None)
+                    or mimetypes.guess_type(path_obj.name)[0]
+                    or "application/octet-stream"
+                )
+                doc_parsed = await self.coordinator.engine_client.async_parse_document(
+                    filename=path_obj.name,
+                    mime_type=mime_type,
+                    content_bytes=content_bytes,
+                    today=today_iso,
+                    subject_hint=subject_hint,
+                    use_onnx_gate=use_onnx,
+                )
+                actions.extend(doc_parsed.get("actions") or [])
+                husk.extend(doc_parsed.get("husk") or [])
+                parent_tasks.extend(doc_parsed.get("parentTasks") or [])
+        except EngineConnectionError as err:
+            raise HomeAssistantError(
+                f"Aula Local Engine utilgængelig: {err}"
+            ) from err
+
+        structure = getattr(task, "structure", None)
+        if structure is None:
+            result_data: Any = _format_plain_summary(actions)
+            assistant_text = result_data
+        else:
+            result_data = shape_structured_response(
+                structure,
+                actions=actions,
+                husk=husk,
+                parent_tasks=parent_tasks,
+                today_iso=today_iso,
+            )
+            assistant_text = json.dumps(result_data, ensure_ascii=False)
+
+        add_assistant = getattr(
+            chat_log, "async_add_assistant_content_without_tools", None
+        )
+        assistant_cls = getattr(conversation, "AssistantContent", None)
+        if callable(add_assistant) and assistant_cls is not None:
+            try:
+                add_assistant(
+                    assistant_cls(
+                        agent_id=self.entity_id or DOMAIN,
+                        content=assistant_text,
+                    )
+                )
+            except Exception as err:  # noqa: BLE001
+                _LOGGER.debug("Skipping chat_log assistant append: %s", err)
+
+        return ai_task.GenDataTaskResult(
+            conversation_id=getattr(chat_log, "conversation_id", ""),
+            data=result_data,
+        )

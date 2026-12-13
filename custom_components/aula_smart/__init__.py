@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import hashlib
+import importlib.util
 import logging
 import mimetypes
 from pathlib import Path
+import sys
 from typing import Any
 
 import voluptuous as vol
@@ -42,6 +44,22 @@ SERVICE_PARSE_MEDIA = "parse_media"
 _CARD_REGISTERED_KEY = f"{DOMAIN}_card_registered"
 
 
+def _active_platforms() -> list[str]:
+    """Return supported HA platforms, adding ai_task when available (HA 2025.8+)."""
+    platforms = list(PLATFORMS)
+    has_ai_task = "homeassistant.components.ai_task" in sys.modules
+    if not has_ai_task:
+        try:
+            has_ai_task = (
+                importlib.util.find_spec("homeassistant.components.ai_task") is not None
+            )
+        except (ModuleNotFoundError, ValueError):
+            has_ai_task = False
+    if has_ai_task:
+        platforms.append("ai_task")
+    return platforms
+
+
 async def async_setup(hass: HomeAssistant, config: dict[str, Any]) -> bool:
     """Register bundled Lovelace card static path, WS API, and services."""
     hass.data.setdefault(DOMAIN, {})
@@ -68,14 +86,16 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     hass.data[DOMAIN][entry.entry_id] = coordinator
     entry.async_on_unload(entry.add_update_listener(_async_reload_entry))
-    await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    await hass.config_entries.async_forward_entry_setups(entry, _active_platforms())
     coordinator.setup_listeners()
     return True
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Unload a config entry and clean up services/caches when last entry unloads."""
-    unload_ok = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+    unload_ok = await hass.config_entries.async_unload_platforms(
+        entry, _active_platforms()
+    )
     if unload_ok:
         domain_data = hass.data.get(DOMAIN, {})
         coordinator: AulaSmartCoordinator | None = domain_data.pop(entry.entry_id, None)
