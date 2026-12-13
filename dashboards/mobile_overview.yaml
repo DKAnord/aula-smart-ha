@@ -1,0 +1,66 @@
+# Aula Smart (Local) - Mobil-overblik (Fuld lokal oplevelse i HA)
+# ====================================================================
+# Indsæt som en ny visning (View) i dit Home Assistant-dashboard,
+# eller kopiér enkeltkortene direkte i UI-editoren.
+# Alle entiteter, fødselsdage, samtaler og ugeplaner auto-opdages som standard
+# - ingen YAML-skabeloner eller sky-AI nødvendige!
+
+title: Skole & Aula
+path: aula-mobil
+icon: mdi:bag-personal
+type: sections
+max_columns: 2
+sections:
+  - type: grid
+    cards:
+      # Flagship-kortet tilpasser sig automatisk 1, 2, 3 eller 4+ børn.
+      # Alle sektioner kan slås til/fra 100 % pick-and-choose i HA's visuelle kort-editor.
+      - type: custom:aula-smart-card
+        title: Skole & Husk
+        layout: standard
+        accent_theme: auto
+        show_status_strip: true
+        show_sleep_timeline: true       # 💤 Dagtilbud lur-chip (sleepIntervals)
+        show_pack_progress: true
+        show_husk: true
+        show_weekplan_tab: true         # Fuld Ugeplan-fane (Denne/Næste uge + Tap-to-Source)
+        show_parent_tasks: true
+        show_posts: true
+        show_schedule: true             # Sammenklappelig skema-stribe (Dag | Uge Man–Fre)
+        show_birthdays_meetings: true   # 🎂 Fødselsdage & 🤝 Bookede skole-hjem-samtaler
+        show_slip_scanner: true         # 📷 Scan / Upload fysisk skoleseddel & PDF lokalt
+        show_search: true               # 🔍 Lokal 0 ms hurtigsøgning på tværs af alt
+        show_completed: true
+        show_refresh_button: true
+        demo_children: 0
+
+  - type: grid
+    cards:
+      - type: heading
+        heading: Hurtigstatus & Skolekalender
+        heading_style: title
+
+      # Grøn/rød status for om alle punkter i skoletasken er pakket
+      - type: tile
+        entity: binary_sensor.aula_smart_local_klar_til_skole
+        name: Klar til skole
+        icon: mdi:bag-checked
+        vertical: false
+
+      # 1-kliks lokal genanalyse uden at vente på næste interval
+      - type: tile
+        entity: button.aula_smart_local_opdater_nu
+        name: Opdater Aula nu
+        icon: mdi:refresh
+        tap_action:
+          action: perform-action
+          perform_action: button.press
+          target:
+            entity_id: button.aula_smart_local_opdater_nu
+
+      # Kommende ture, fødselsdage, svarfrister og ændringer
+      - type: calendar
+        title: Skolekalender (7 dage)
+        initial_view: listWeek
+        entities:
+          - calendar.aula_smart_local_skolekalender

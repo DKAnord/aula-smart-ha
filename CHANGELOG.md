@@ -1,0 +1,53 @@
+# Changelog
+
+## 0.6.0 - Papir & Ler-redesign, Aula-udfald fail-safe, DIY-entiteter & hærdning
+
+- **Papir & Ler-redesign af `custom:aula-smart-card`:**
+  - Nyt roligt dansk forældre-design med Hero-fokuskort ("På skolen"-højdepunkter + skoletaske-fremskridt), bundankrede navigationsfaner, live `sync-clock`, tydeligt banner ved `source_unavailable` eller 0 konfigurerede entiteter samt automatisk WebSocket-retry og ren `disconnectedCallback()`-oprydning.
+- **Fail-safe ved Aula-udfald & robust gendannelse:**
+  - Bevarer sidste kendte pakkeliste, børnestatus og skema ved midlertidigt Aula-udfald (`source_unavailable: true`) i stedet for at nulstille til `0`, og gendanner pænt ved korrupt `.storage`.
+- **DIY native HA-entiteter + 5 dashboard-skabeloner:**
+  - Flade, tile-/markdown-venlige attributter (`sensor.aula_smart_local_naeste_skoledag`, per-barn `klar_til_skole_<barn>` & `husk_<barn>`, `todo.aula_smart_local_pakkeliste`) samt ny 5. dashboard-skabelon [`dashboards/diy_native_entities.yaml`](dashboards/diy_native_entities.yaml) helt uden custom card. Alle 5 dashboards opdateret til moderne HA `heading`-kort og `perform-action` (`button.press`).
+- **Dansk `æ/ø/å`-slugging & Recorder 16 KB-hærdning:**
+  - Konsistent dansk normalisering (`Søren` -> `_soren`, `Åse` -> `_ase`, `Lærke` -> `_laerke`) på tværs af backend og kort-entitetsopslag samt streng 16 KB Recorder-beskyttelse på alle sensor-attributter.
+- **HAOS Add-on repo auto-discovery:**
+  - Config Flow opdager nu automatisk både det officielle add-on-slug (`http://77e7bd71-aula-local-engine:8787`) og `http://local-aula-local-engine:8787`, og dokumenterer *Add-on -> Info -> Værtsnavn* samt Docker Container URLs.
+- **Hærdede Blueprints & CI:**
+  - Alle 6 Blueprints normaliserer nu `notify_devices`, beskytter mod `None`-enhedsnavne, diff'er nye forældreopgaver og opslag på ID, filtrerer `n/a` i `presence_notify.yaml` og undgår at `aula_offline`-cooldown blokerer `engine_degraded`.
+
+## 0.5.0 - Komplet lokal skole- og familieoplevelse i HAOS
+
+- **Nul Recorder-bloat via HA WebSocket API (`rich_data.py` & `websocket_api.py`):**
+  - `aula_smart/get_rich_data` leverer rensede ugeplaner (`week_plans`), 5-dages lokale skemaer (`week_schedules`), auto-opdagede fødselsdage (`birthdays`), bookede samtaler (`meetings`), dagtilbud lur-intervaller (`sleep_by_child`), skjulte punkter (`dismissed_items`) og opslag (`posts`) *on-demand* uden at belaste Home Assistants Recorder-database.
+  - `aula_smart/parse_upload` & `aula_smart/save_draft` driver indbygget 2-trins lokal scanning/upload af fysiske skolesedler og PDF'er (op til 10 MB, PDF-tekst + dansk Tesseract OCR + `skole-parser` → redigerbare udkast → gem til `.storage`).
+  - `aula_smart/dismiss_action` gemmer skjulte punkter persistent i `.storage` og skjuler/gendanner straks på tværs af `sensor`, `todo`, `calendar` og `binary_sensor`.
+- **Auto-opdagede fødselsdage, skole-hjem-samtaler & dagtilbud lur-tidslinje (0 opsætning):**
+  - Auto-opdager `calendar.fodselsdage_*` (næste 35 dage med `I dag` / `I morgen` / `Om X dage`-piller) og `calendar.samtaler_*` (næste 60 dage + `🤝` Samtale-Spotlight inden for 14 dage) fra Aula-integrationen.
+  - Udtrækker dagens lur fra `sleepIntervals` (strengt datovalideret mod dagens dato) og viser `sleep_today` som diskret `💤 12:15–13:45 (1t 30m)`-chip på børnekortet.
+- **Komplet `custom:aula-smart-card` v0.5.0 & Visual Card Editor:**
+  - **Fuld `Ugeplan`-fane** (*Denne uge / Næste uge* pr. barn) + **Tap-to-Source** (`Åbn i ugeplan →` fra `ⓘ`-kildecitat med fremhævet match).
+  - **Skema-skuffe med `Dag | Uge (Man–Fre)`-skift** (renset 5-dages overblik med varm fremhævning af `Idræt`, `Svømning`, `Bibliotek`, `Udeskole`).
+  - **📷 Skoleseddel-/PDF-scanner modal** (2-trins redigerbar bekræftelse + `Gemt til overblik ✓`-toast) & **🔍 Lokal hurtigsøgning** (0 ms på tværs af handlinger, opslag, ugeplaner, skema, fødselsdage og samtaler).
+  - **Skjul støj (`Skjul punkt`) + 6 sek. `Punkt skjult · Fortryd`-toast** + `Skjulte punkter (N)` med 1-klik `Gendan`.
+  - **5 nye pick-and-choose toggles i Visual Card Editor:** `show_weekplan_tab`, `show_birthdays_meetings`, `show_slip_scanner`, `show_search` og `show_sleep_timeline` (alle også fuldt demonstreret i `demo_children: 1..4`).
+- **Opdaterede dashboard-skabeloner:** Alle 4 skabeloner i `dashboards/` udvidet med de nye v0.5.0-toggles uden PII.
+
+## 0.4.0 — Lokalt skema, above-the-fold layout & dagtilbud-detektion
+
+- **Skema-oprydning & lokal tidszone (`aula_collector.py`):** Konverterer UTC-lektioner til HA's lokale tidszone, fjerner lærernavne samt `PÆD`/`Støt`/`TIMA`-støj, udvider danske fagforkortelser (`DAN` → `Dansk`, `IDR` → `Idræt`, osv.) og sammenlægger sammenhængende dobbeltlektioner.
+- **Automatisk dagtilbud-detektion:** Skelner præcist mellem skole (`🏫`) og børnehave/vuggestue (`🧸`), også ved opgradering af eksisterende konfigurationer.
+- **Above-the-fold mobil-UX:** Sammenklappelig skema-stribe som standard i `standard`-layout, strammet Forældre-Spotlight så fristen aldrig afskæres på 390 px mobil, og 3-vejs afkrydsning (`pakket` / `udfoert` / `Set ✓`).
+
+## 0.3.0 — Circadian header, Weekend→Mandag rollover & HA Sections auto-højde
+
+- **Smart næste-skoledag rollover:** Fredag aften efter børnene er gået (samt lørdag og søndag) ruller automatisk frem til mandag (`Mandag DD/MM`, `is_weekend_rollover: true`) inkl. synkroniserede `active_lessons`.
+- **Circadian header, daggrupperet tidslinje & korte afhenternavne (`picked_up_short`):** Oversætter f.eks. `"... (Far)"` → `Far` for ren 1-linjes mobilvisning, tilføjer Forældre-Spotlight og fjerner faste `rows` i `getGridOptions()` for fejlfri HA Sections auto-højde.
+
+## 0.1.0 - Første udgivelse
+
+- **Zero-YAML Config Flow & Options Flow:** Auto-opdager `aula-local-engine` samt 1–4+ børnesensorer og skoleskema-kalendere fra Aula-integrationen.
+- **100 % lokal analyse uden sky-AI:** Drevet af `skole-parser` (MIT, [`taskero-dk/skole-parser`](https://github.com/taskero-dk/skole-parser)) med ugeplaner, skema-sikkerhedsnet, kryds-kilde reconciler (`reconcileFamilyAulaPlan`), automatisk `I dag → I morgen`-skift (`Gået`/`Tjekket ud`/aftenvindue) og støjfri opslag/besked-triage (100 % read-only).
+- **Native Home Assistant-entiteter (0 template-sensorer):** `sensor.*`, `binary_sensor.aula_smart_local_klar_til_skole`, `button.aula_smart_local_opdater_nu`, afkrydsbare `todo.*`-lister og native `calendar.aula_smart_local_skolekalender`.
+- **Services:** `aula_smart.refresh`, `aula_smart.parse_text` og `aula_smart.parse_media` (lokal PDF-tekst + dansk Tesseract OCR).
+- **Adaptivt Lovelace-kort (`custom:aula-smart-card`) + Visual Card Editor:** 3 layouts (`standard`, `compact`, `wall_tablet`), 4 temaer (`auto`, `nordic_pine`, `ocean_slate`, `warm_clay`), `demo_children: 1..4` og 4 færdige dashboard-skabeloner i `dashboards/`.
+- **6 støjfri Pick-and-Choose Blueprints (multi-mobil)** samt privacy-safe Diagnostics uden PII.

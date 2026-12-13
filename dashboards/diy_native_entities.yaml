@@ -1,0 +1,112 @@
+# Aula Smart (Local) - Byg-selv Dashboard (100 % standard Home Assistant-kort)
+# Ingen custom Lovelace-kort påkrævet! Bruger udelukkende indbyggede Tile-,
+# To-Do-, Kalender-, Markdown-, Heading- og Entities-kort oven på integrationens entiteter.
+#
+# Tip: Erstat `_emma` / `_noah` med dine egne børns fornavne i små bogstaver
+# (danske æ/ø/å normaliseres som ae/o/a, f.eks. Søren -> `_soren`, Åse -> `_ase`).
+
+title: Skole & Husk (Byg selv)
+path: skole-byg-selv
+type: sections
+max_columns: 2
+sections:
+  - type: grid
+    cards:
+      - type: heading
+        heading: Overblik - Næste skoledag
+        heading_style: title
+
+      - type: tile
+        entity: sensor.aula_smart_local_naeste_skoledag
+        name: Husk til næste skoledag
+        icon: mdi:bag-personal
+        state_content:
+          - state
+          - active_day_label
+          - summary
+
+      - type: tile
+        entity: binary_sensor.aula_smart_local_klar_til_skole
+        name: Skoletaske klar
+        state_content:
+          - state
+          - percent_ready
+          - active_day_label
+
+      - type: tile
+        entity: sensor.aula_smart_local_foraeldreopgaver
+        name: Forældreopgaver
+        state_content:
+          - state
+          - next_task
+
+      - type: tile
+        entity: button.aula_smart_local_opdater_nu
+        name: Opdater nu
+        icon: mdi:refresh
+        tap_action:
+          action: perform-action
+          perform_action: button.press
+          target:
+            entity_id: button.aula_smart_local_opdater_nu
+
+      - type: markdown
+        title: Hurtigt overblik (Markdown-eksempel)
+        content: >-
+          **{{ state_attr('sensor.aula_smart_local_naeste_skoledag', 'active_day_label') or 'Næste skoledag' }}**
+          {% if state_attr('sensor.aula_smart_local_husk', 'source_unavailable') %}
+          > ⚠️ *Aula svarer ikke lige nu - viser sidst kendte data.*
+          {% endif %}
+
+          **Husk:** {{ state_attr('sensor.aula_smart_local_naeste_skoledag', 'summary') or 'Intet at pakke' }}
+
+          **Forældre:** {{ state_attr('sensor.aula_smart_local_foraeldreopgaver', 'summary') or 'Ingen åbne opgaver' }}
+
+  - type: grid
+    cards:
+      - type: heading
+        heading: Pr. barn (Tile / Mushroom-venlige flade attributter)
+        heading_style: title
+
+      - type: tile
+        entity: binary_sensor.aula_smart_local_klar_til_skole_emma
+        name: Emma - Klar til skole
+        state_content:
+          - state
+          - summary
+
+      - type: tile
+        entity: sensor.aula_smart_local_husk_emma
+        name: Emma - Status & skema
+        state_content:
+          - presence_state
+          - location
+          - lessons_summary
+
+  - type: grid
+    cards:
+      - type: heading
+        heading: Indbyggede afkrydsningslister (To-Do)
+        heading_style: title
+
+      - type: todo-list
+        title: Samlet pakkeliste (alle børn)
+        entity: todo.aula_smart_local_pakkeliste
+        hide_completed: false
+
+      - type: todo-list
+        title: Forældreopgaver
+        entity: todo.aula_smart_local_foraeldreopgaver
+        hide_completed: false
+
+  - type: grid
+    cards:
+      - type: heading
+        heading: Indbygget Skolekalender
+        heading_style: title
+
+      - type: calendar
+        title: Skolekalender (ture, frister & ændringer)
+        initial_view: listWeek
+        entities:
+          - calendar.aula_smart_local_skolekalender

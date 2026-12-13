@@ -1,0 +1,3537 @@
+"""Unit & end-to-end contract tests for Aula Smart (Local)."""
+
+from __future__ import annotations
+
+import asyncio
+from dataclasses import dataclass
+from datetime import date, datetime, timezone
+import importlib.util
+import json
+from pathlib import Path
+import socket
+import subprocess
+import sys
+import types
+import unittest
+from zoneinfo import ZoneInfo
+
+import aiohttp
+import yaml
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+COMP_DIR = REPO_ROOT / "custom_components" / "aula_smart"
+ENGINE_ENTRY = (
+    REPO_ROOT.parent / "aula-local-engine" / "aula_local_engine" / "dist" / "server.js"
+)
+
+
+def _install_ha_stubs() -> None:
+    """Install minimal Home Assistant module stubs so tests run without full HA."""
+    if "homeassistant" in sys.modules:
+        return
+
+    ha = types.ModuleType("homeassistant")
+    core = types.ModuleType("homeassistant.core")
+    util = types.ModuleType("homeassistant.util")
+    dt_mod = types.ModuleType("homeassistant.util.dt")
+    comp = types.ModuleType("homeassistant.components")
+    sensor_mod = types.ModuleType("homeassistant.components.sensor")
+    bs_mod = types.ModuleType("homeassistant.components.binary_sensor")
+    btn_mod = types.ModuleType("homeassistant.components.button")
+    todo_mod = types.ModuleType("homeassistant.components.todo")
+    cal_mod = types.ModuleType("homeassistant.components.calendar")
+    ws_mod = types.ModuleType("homeassistant.components.websocket_api")
+    cfg_entries = types.ModuleType("homeassistant.config_entries")
+    helpers = types.ModuleType("homeassistant.helpers")
+    dev_reg = types.ModuleType("homeassistant.helpers.device_registry")
+    entity_mod = types.ModuleType("homeassistant.helpers.entity")
+    ep_mod = types.ModuleType("homeassistant.helpers.entity_platform")
+    uc_mod = types.ModuleType("homeassistant.helpers.update_coordinator")
+    ev_mod = types.ModuleType("homeassistant.helpers.event")
+    st_mod = types.ModuleType("homeassistant.helpers.storage")
+
+    class HomeAssistant:
+        pass
+
+    core.HomeAssistant = HomeAssistant
+    core.CALLBACK_TYPE = object
+    core.Event = object
+    core.callback = lambda fn: fn
+
+    local_tz = ZoneInfo("Europe/Copenhagen")
+
+    def _parse_datetime(val: str) -> datetime | None:
+        if not isinstance(val, str) or ("T" not in val and " " not in val):
+            return None
+        try:
+            return datetime.fromisoformat(val.replace("Z", "+00:00"))
+        except ValueError:
+            return None
+
+    dt_mod.now = lambda: datetime(2026, 12, 1, 17, 30, tzinfo=timezone.utc)
+    dt_mod.parse_datetime = _parse_datetime
+    dt_mod.as_local = lambda d: d.astimezone(local_tz) if d.tzinfo else d.replace(tzinfo=local_tz)
+    dt_mod.start_of_local_day = lambda d=None: datetime(
+        (d or dt_mod.now()).year,
+        (d or dt_mod.now()).month,
+        (d or dt_mod.now()).day,
+        0,
+        0,
+        0,
+        tzinfo=local_tz,
+    )
+    util.dt = dt_mod
+
+    class SupportsResponse:
+        NONE = "none"
+        OPTIONAL = "optional"
+        ONLY = "only"
+
+    class ServiceCall:
+        def __init__(self, domain: str = "", service: str = "", data: dict | None = None):
+            self.domain = domain
+            self.service = service
+            self.data = data or {}
+
+    core.SupportsResponse = SupportsResponse
+    core.ServiceCall = ServiceCall
+
+    class HomeAssistantError(Exception):
+        pass
+
+    exc_mod = types.ModuleType("homeassistant.exceptions")
+    exc_mod.HomeAssistantError = HomeAssistantError
+
+    flow_mod = types.ModuleType("homeassistant.data_entry_flow")
+    flow_mod.FlowResult = dict
+
+    class AbortFlow(Exception):
+        def __init__(self, reason: str):
+            super().__init__(reason)
+            self.reason = reason
+
+    flow_mod.AbortFlow = AbortFlow
+
+    http_mod = types.ModuleType("homeassistant.components.http")
+
+    @dataclass
+    class StaticPathConfig:
+        url_path: str
+        path: str
+        cache_headers: bool = True
+
+    http_mod.StaticPathConfig = StaticPathConfig
+
+    class ConfigEntry:
+        def __init__(
+            self,
+            entry_id: str = "e1",
+            data=None,
+            options=None,
+            unique_id: str | None = None,
+        ):
+            self.entry_id = entry_id
+            self.data = data or {}
+            self.options = options or {}
+            self.unique_id = unique_id
+            self._unload_callbacks = []
+            self._update_listeners = []
+
+        def async_on_unload(self, cb):
+            self._unload_callbacks.append(cb)
+            return cb
+
+        def add_update_listener(self, cb):
+            self._update_listeners.append(cb)
+            return lambda: None
+
+    class ConfigFlow:
+        def __init_subclass__(cls, domain: str | None = None, **kwargs):
+            super().__init_subclass__(**kwargs)
+            cls.domain = domain
+
+        def __init__(self):
+            self.hass = None
+            self.unique_id = None
+            self._existing_unique_ids = set()
+            self._current_entries = []
+            self._reconfigure_entry = None
+
+        async def async_set_unique_id(self, unique_id: str | None = None):
+            self.unique_id = unique_id
+
+        def _abort_if_unique_id_configured(self):
+            if getattr(self, "unique_id", None) in getattr(self, "_existing_unique_ids", set()):
+                raise AbortFlow("already_configured")
+
+        def _get_reconfigure_entry(self):
+            return getattr(self, "_reconfigure_entry", None)
+
+        def _async_current_entries(self):
+            return list(getattr(self, "_current_entries", []))
+
+        def async_show_form(
+            self,
+            *,
+            step_id: str,
+            data_schema=None,
+            errors=None,
+            description_placeholders=None,
+        ):
+            return {
+                "type": "form",
+                "step_id": step_id,
+                "data_schema": data_schema,
+                "errors": errors or {},
+                "description_placeholders": description_placeholders or {},
+            }
+
+        def async_create_entry(self, *, title: str, data: dict, options: dict | None = None):
+            return {
+                "type": "create_entry",
+                "title": title,
+                "data": data,
+                "options": options or {},
+            }
+
+        def async_abort(self, *, reason: str):
+            return {"type": "abort", "reason": reason}
+
+        def async_update_reload_and_abort(self, entry, *, unique_id=None, data_updates=None):
+            if unique_id is not None:
+                entry.unique_id = unique_id
+            if data_updates:
+                entry.data = {**entry.data, **data_updates}
+            return {
+                "type": "abort",
+                "reason": "reconfigure_successful",
+                "entry": entry,
+            }
+
+    class OptionsFlow:
+        config_entry = None
+
+        def async_show_form(self, *, step_id: str, data_schema=None, errors=None):
+            return {
+                "type": "form",
+                "step_id": step_id,
+                "data_schema": data_schema,
+                "errors": errors or {},
+            }
+
+        def async_create_entry(self, *, title: str, data: dict):
+            return {"type": "create_entry", "title": title, "data": data}
+
+    cfg_entries.ConfigEntry = ConfigEntry
+    cfg_entries.ConfigFlow = ConfigFlow
+    cfg_entries.OptionsFlow = OptionsFlow
+
+    selector_mod = types.ModuleType("homeassistant.helpers.selector")
+    selector_mod.EntitySelector = lambda cfg=None: ("EntitySelector", cfg)
+    selector_mod.EntitySelectorConfig = lambda **kw: kw
+    selector_mod.NumberSelector = lambda cfg=None: ("NumberSelector", cfg)
+    selector_mod.NumberSelectorConfig = lambda **kw: kw
+    selector_mod.NumberSelectorMode = types.SimpleNamespace(BOX="box", SLIDER="slider")
+    selector_mod.SelectSelector = lambda cfg=None: ("SelectSelector", cfg)
+    selector_mod.SelectSelectorConfig = lambda **kw: kw
+    selector_mod.SelectOptionDict = lambda **kw: kw
+    selector_mod.SelectSelectorMode = types.SimpleNamespace(LIST="list", DROPDOWN="dropdown")
+
+    aiohttp_mod = types.ModuleType("homeassistant.helpers.aiohttp_client")
+    aiohttp_mod.async_get_clientsession = lambda hass: getattr(hass, "_session", object())
+
+    cv_mod = types.ModuleType("homeassistant.helpers.config_validation")
+    cv_mod.string = str
+    cv_mod.boolean = bool
+    cv_mod.config_entry_only_config_schema = lambda domain: (lambda cfg: cfg)
+
+    svc_mod = types.ModuleType("homeassistant.helpers.service")
+
+    def _register_admin_service(hass, domain, service, handler, schema=None, supports_response=None):
+        hass.services.async_register(
+            domain,
+            service,
+            handler,
+            schema=schema,
+            supports_response=supports_response,
+            admin_only=True,
+        )
+
+    svc_mod.async_register_admin_service = _register_admin_service
+    helpers.selector = selector_mod
+    helpers.config_validation = cv_mod
+    helpers.aiohttp_client = aiohttp_mod
+    helpers.service = svc_mod
+
+    class SensorEntity:
+        pass
+
+    sensor_mod.SensorEntity = SensorEntity
+
+    class BinarySensorEntity:
+        pass
+
+    bs_mod.BinarySensorEntity = BinarySensorEntity
+
+    class ButtonEntity:
+        pass
+
+    btn_mod.ButtonEntity = ButtonEntity
+
+    class TodoItemStatus:
+        NEEDS_ACTION = "needs_action"
+        COMPLETED = "completed"
+
+    class TodoListEntityFeature:
+        UPDATE_TODO_ITEM = 1
+        DELETE_TODO_ITEM = 2
+
+    @dataclass
+    class TodoItem:
+        uid: str | None = None
+        summary: str | None = None
+        status: str | None = None
+        due: date | None = None
+        description: str | None = None
+
+    class TodoListEntity:
+        pass
+
+    todo_mod.TodoItem = TodoItem
+    todo_mod.TodoItemStatus = TodoItemStatus
+    todo_mod.TodoListEntity = TodoListEntity
+    todo_mod.TodoListEntityFeature = TodoListEntityFeature
+
+    @dataclass
+    class CalendarEvent:
+        start: date | datetime
+        end: date | datetime
+        summary: str
+        description: str | None = None
+        location: str | None = None
+        uid: str | None = None
+
+    class CalendarEntity:
+        pass
+
+    cal_mod.CalendarEntity = CalendarEntity
+    cal_mod.CalendarEvent = CalendarEvent
+
+    class DeviceEntryType:
+        SERVICE = "service"
+
+    class DeviceInfo(dict):
+        pass
+
+    dev_reg.DeviceEntryType = DeviceEntryType
+    dev_reg.DeviceInfo = DeviceInfo
+
+    class EntityCategory:
+        DIAGNOSTIC = "diagnostic"
+
+    entity_mod.EntityCategory = EntityCategory
+    ep_mod.AddEntitiesCallback = object
+
+    class CoordinatorEntity:
+        def __class_getitem__(cls, _item):
+            return cls
+
+        def __init__(self, coordinator):
+            self.coordinator = coordinator
+
+    class DataUpdateCoordinator:
+        def __class_getitem__(cls, _item):
+            return cls
+
+        def __init__(self, hass, logger, name="", update_interval=None):
+            self.hass = hass
+            self.data = {}
+
+        def async_update_listeners(self):
+            pass
+
+        async def async_refresh(self):
+            self.data = await self._async_update_data()
+            self.async_update_listeners()
+
+        async def async_config_entry_first_refresh(self):
+            await self.async_refresh()
+
+        async def async_request_refresh(self):
+            await self.async_refresh()
+
+    class ActiveConnection:
+        pass
+
+    def _ws_cmd(schema):
+        def _dec(fn):
+            fn._ws_schema = schema
+            return fn
+        return _dec
+
+    def _ws_register(hass, handler):
+        getattr(hass, "_ws_commands", []).append(handler)
+
+    ws_mod.ActiveConnection = ActiveConnection
+    ws_mod.websocket_command = _ws_cmd
+    ws_mod.async_response = lambda fn: fn
+    ws_mod.async_register_command = _ws_register
+    comp.websocket_api = ws_mod
+
+    if "voluptuous" not in sys.modules:
+        try:
+            import voluptuous  # noqa: F401
+        except ImportError:
+            vol_mod = types.ModuleType("voluptuous")
+            vol_mod.Required = lambda k, default=None: k
+            vol_mod.Optional = lambda k, default=None: k
+            vol_mod.Any = lambda *args: args
+            vol_mod.In = lambda vals: vals
+            vol_mod.Schema = lambda s: s
+            sys.modules["voluptuous"] = vol_mod
+
+    class UpdateFailed(Exception):
+        pass
+
+    uc_mod.CoordinatorEntity = CoordinatorEntity
+    uc_mod.DataUpdateCoordinator = DataUpdateCoordinator
+    uc_mod.UpdateFailed = UpdateFailed
+
+    ev_mod.async_call_later = lambda *a, **kw: (lambda: None)
+    ev_mod.async_track_state_change_event = lambda *a, **kw: (lambda: None)
+
+    class Store:
+        def __class_getitem__(cls, _item):
+            return cls
+
+        def __init__(self, *a, **kw):
+            self._data = None
+
+        async def async_load(self):
+            return self._data
+
+        async def async_save(self, data):
+            self._data = data
+
+    st_mod.Store = Store
+
+    for name, mod in [
+        ("homeassistant", ha),
+        ("homeassistant.core", core),
+        ("homeassistant.util", util),
+        ("homeassistant.util.dt", dt_mod),
+        ("homeassistant.components", comp),
+        ("homeassistant.components.sensor", sensor_mod),
+        ("homeassistant.components.binary_sensor", bs_mod),
+        ("homeassistant.components.button", btn_mod),
+        ("homeassistant.components.todo", todo_mod),
+        ("homeassistant.components.calendar", cal_mod),
+        ("homeassistant.components.websocket_api", ws_mod),
+        ("homeassistant.components.http", http_mod),
+        ("homeassistant.config_entries", cfg_entries),
+        ("homeassistant.data_entry_flow", flow_mod),
+        ("homeassistant.exceptions", exc_mod),
+        ("homeassistant.helpers", helpers),
+        ("homeassistant.helpers.aiohttp_client", aiohttp_mod),
+        ("homeassistant.helpers.config_validation", cv_mod),
+        ("homeassistant.helpers.device_registry", dev_reg),
+        ("homeassistant.helpers.entity", entity_mod),
+        ("homeassistant.helpers.entity_platform", ep_mod),
+        ("homeassistant.helpers.selector", selector_mod),
+        ("homeassistant.helpers.service", svc_mod),
+        ("homeassistant.helpers.update_coordinator", uc_mod),
+        ("homeassistant.helpers.event", ev_mod),
+        ("homeassistant.helpers.storage", st_mod),
+    ]:
+        sys.modules[name] = mod
+
+
+def _load_submodule(name: str):
+    """Load a module inside custom_components.aula_smart cleanly."""
+    if "custom_components" not in sys.modules:
+        pkg1 = types.ModuleType("custom_components")
+        pkg1.__path__ = [str(REPO_ROOT / "custom_components")]
+        sys.modules["custom_components"] = pkg1
+    if "custom_components.aula_smart" not in sys.modules:
+        pkg2 = types.ModuleType("custom_components.aula_smart")
+        pkg2.__path__ = [str(COMP_DIR)]
+        sys.modules["custom_components.aula_smart"] = pkg2
+    full = f"custom_components.aula_smart.{name}"
+    if full in sys.modules:
+        return sys.modules[full]
+    spec = importlib.util.spec_from_file_location(full, COMP_DIR / f"{name}.py")
+    assert spec and spec.loader
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[full] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _free_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        return int(sock.getsockname()[1])
+
+
+class TestMetadataAndBlueprints(unittest.TestCase):
+    def test_manifests_and_translations_are_valid_json(self) -> None:
+        manifest = json.loads((COMP_DIR / "manifest.json").read_text("utf-8"))
+        self.assertEqual(manifest["domain"], "aula_smart")
+        self.assertEqual(manifest["requirements"], [])
+        self.assertTrue(manifest["config_flow"])
+
+        hacs = json.loads((REPO_ROOT / "hacs.json").read_text("utf-8"))
+        self.assertIn("name", hacs)
+
+        for p in [
+            COMP_DIR / "strings.json",
+            COMP_DIR / "translations" / "da.json",
+            COMP_DIR / "translations" / "en.json",
+        ]:
+            parsed = json.loads(p.read_text("utf-8"))
+            self.assertIn("config", parsed)
+            self.assertIn("options", parsed)
+
+    def test_services_and_blueprints_are_valid_yaml(self) -> None:
+        services = yaml.safe_load((COMP_DIR / "services.yaml").read_text("utf-8"))
+        self.assertIn("refresh", services)
+        self.assertIn("parse_text", services)
+        self.assertIn("parse_media", services)
+
+        class _InputRef(str):
+            pass
+
+        class _BlueprintLoader(yaml.SafeLoader):
+            pass
+
+        _BlueprintLoader.add_constructor(
+            "!input", lambda loader, node: _InputRef(loader.construct_scalar(node))
+        )
+
+        bp_dir = REPO_ROOT / "blueprints" / "automation" / "aula_smart"
+        bps = sorted(bp_dir.glob("*.yaml"))
+        self.assertEqual(len(bps), 6)
+        for bp in bps:
+            doc = yaml.load(bp.read_text("utf-8"), Loader=_BlueprintLoader)
+            self.assertEqual(doc["blueprint"]["domain"], "automation")
+            declared_inputs = set((doc["blueprint"].get("input") or {}).keys())
+            referenced_inputs: set[str] = set()
+
+            def _collect_refs(node):
+                if isinstance(node, _InputRef):
+                    referenced_inputs.add(str(node))
+                elif isinstance(node, dict):
+                    for v in node.values():
+                        _collect_refs(v)
+                elif isinstance(node, list):
+                    for v in node:
+                        _collect_refs(v)
+
+            _collect_refs(doc)
+            self.assertTrue(
+                referenced_inputs.issubset(declared_inputs),
+                f"{bp.name} references undeclared !input keys: {referenced_inputs - declared_inputs}",
+            )
+
+        # Validate all 5 dashboard templates parse cleanly and use modern heading + perform-action
+        dash_dir = REPO_ROOT / "dashboards"
+        dashes = sorted(dash_dir.glob("*.yaml"))
+        self.assertEqual(len(dashes), 5)
+        for dash in dashes:
+            doc = yaml.safe_load(dash.read_text("utf-8"))
+            self.assertIsInstance(doc, dict)
+
+            def _check_dash(node):
+                if isinstance(node, dict):
+                    if node.get("type") == "grid":
+                        self.assertNotIn("title", node, f"Deprecated grid title in {dash.name}")
+                    if node.get("type") == "tile" and node.get("entity") == "button.aula_smart_local_opdater_nu":
+                        ta = node.get("tap_action") or {}
+                        self.assertEqual(ta.get("action"), "perform-action", f"Tile refresh tap_action in {dash.name}")
+                        self.assertEqual(ta.get("perform_action"), "button.press", f"Tile refresh perform_action in {dash.name}")
+                    for v in node.values():
+                        _check_dash(v)
+                elif isinstance(node, list):
+                    for v in node:
+                        _check_dash(v)
+
+            _check_dash(doc)
+
+
+class TestCollectorAndEntities(unittest.TestCase):
+    def setUp(self) -> None:
+        _install_ha_stubs()
+        self.const_mod = _load_submodule("const")
+        self.collector = _load_submodule("aula_collector")
+        self.coordinator_mod = _load_submodule("coordinator")
+        self.sensor_mod = _load_submodule("sensor")
+        self.bs_mod = _load_submodule("binary_sensor")
+        self.btn_mod = _load_submodule("button")
+        self.todo_mod = _load_submodule("todo")
+        self.cal_mod = _load_submodule("calendar")
+
+    def test_platforms_include_binary_sensor_and_button(self) -> None:
+        manifest = json.loads((COMP_DIR / "manifest.json").read_text("utf-8"))
+        self.assertEqual(self.const_mod.VERSION, "0.6.0")
+        self.assertEqual(manifest["version"], self.const_mod.VERSION)
+        for platform in ("sensor", "todo", "calendar", "binary_sensor", "button"):
+            self.assertIn(platform, self.const_mod.PLATFORMS)
+
+    def test_discover_aula_children_and_filter_noise(self) -> None:
+        @dataclass
+        class FakeState:
+            entity_id: str
+            state: str
+            attributes: dict
+
+        class FakeStates:
+            def __init__(self, states):
+                self._states = states
+
+            def async_all(self, domain):
+                return [s for s in self._states if s.entity_id.startswith(f"{domain}.")]
+
+            def get(self, eid):
+                return next((s for s in self._states if s.entity_id == eid), None)
+
+        class FakeHass:
+            states = FakeStates(
+                [
+                    FakeState(
+                        "sensor.nord_skole_emil",
+                        "7",
+                        {
+                            "friendly_name": "Nord Skole Emil",
+                            "ugeplan": "<h3>Mandag 30/11</h3><p>Dansk og matematik. Husk madpakke og drikkedunk.</p>",
+                            "checkInTime": "08:00",
+                        },
+                    ),
+                    FakeState(
+                        "sensor.skovbo_alma",
+                        "Kommet/Til stede",
+                        {
+                            "friendly_name": "Skovbo Alma",
+                            "ugeplan": "<p>Ingen ugeplan tilgængelig</p>",
+                            "ugeplan_next": "<div>&nbsp;</div>" * 8,
+                            "checkInTime": "07:55",
+                        },
+                    ),
+                    FakeState(
+                        "sensor.unrelated_temp",
+                        "21.3",
+                        {"friendly_name": "Stue temp"},
+                    ),
+                    FakeState("calendar.emil_efternavn", "off", {}),
+                    FakeState("calendar.ugeplan_emil", "off", {}),
+                    FakeState("calendar.skoleskema_emil_efternavn", "off", {}),
+                    FakeState("calendar.samtaler_emil", "off", {}),
+                ]
+            )
+
+        found = self.collector.discover_aula_children(FakeHass())
+        self.assertEqual(len(found), 2)
+        emil = next(c for c in found if c["name"] == "Emil")
+        alma = next(c for c in found if c["name"] == "Alma")
+        self.assertEqual(emil["institution_type"], "school")
+        self.assertEqual(emil["calendar_entity_id"], "calendar.skoleskema_emil_efternavn")
+        self.assertEqual(alma["institution_type"], "kindergarten")
+
+    def test_todo_and_calendar_entities_map_actions_cleanly(self) -> None:
+        class FakeCoord:
+            def __init__(self):
+                self.completed_ids = {"a1": "2026-12-01"}
+                self.toggled = []
+                self.data = {
+                    "today": "2026-12-01",
+                    "parserVersion": "0.3.2",
+                    "updated": "2026-12-01T17:30:00Z",
+                    "children": [
+                        {"name": "Emil", "showTomorrow": True, "flipReason": "evening"}
+                    ],
+                    "husk": [
+                        {
+                            "id": "a1",
+                            "child": "Emil",
+                            "date": "2026-12-02",
+                            "deadline": None,
+                            "type": "husk",
+                            "stream": "kid_packing",
+                            "completionKind": "pakket",
+                            "title": "Husk idrætstøj",
+                            "quote": "Idræt onsdag.",
+                        }
+                    ],
+                    "parentTasks": [
+                        {
+                            "id": "p1",
+                            "child": "Emil",
+                            "date": None,
+                            "deadline": "2026-12-04",
+                            "type": "betaling",
+                            "stream": "parent_task",
+                            "completionKind": "udfoert",
+                            "title": "Betal 50 kr. til klassekasse",
+                            "mobilePayBox": "1234AB",
+                            "amountDkk": 50,
+                            "quote": "Indbetal 50 kr. senest 4/12.",
+                        }
+                    ],
+                    "actions": [
+                        {
+                            "id": "p1",
+                            "child": "Emil",
+                            "date": None,
+                            "deadline": "2026-12-04",
+                            "type": "betaling",
+                            "title": "Betal 50 kr. til klassekasse",
+                        }
+                    ],
+                }
+
+            async def async_set_completed(self, aid: str, completed: bool):
+                self.toggled.append((aid, completed))
+
+        entry = sys.modules["homeassistant.config_entries"].ConfigEntry("e1")
+        coord = FakeCoord()
+
+        husk_sensor = self.sensor_mod.AulaFamilyHuskSensor(coord, entry)
+        self.assertEqual(husk_sensor.native_value, 1)
+        self.assertEqual(husk_sensor.extra_state_attributes["active_day"], "2026-12-02")
+
+        todo_pack = self.todo_mod.AulaChildPackingTodo(coord, entry, "Emil")
+        items = todo_pack.todo_items
+        self.assertEqual(len(items), 1)
+        self.assertEqual(items[0].status, "completed")
+
+        todo_parent = self.todo_mod.AulaParentTasksTodo(coord, entry)
+        pitems = todo_parent.todo_items
+        self.assertEqual(len(pitems), 1)
+        self.assertEqual(pitems[0].due, date(2026, 12, 4))
+        self.assertIn("1234AB", pitems[0].description or "")
+
+        cal = self.cal_mod.AulaSmartCalendar(coord, entry)
+        evs = asyncio.run(
+            cal.async_get_events(
+                None,
+                datetime(2026, 12, 1, tzinfo=timezone.utc),
+                datetime(2026, 12, 10, tzinfo=timezone.utc),
+            )
+        )
+        self.assertEqual(len(evs), 1)
+        self.assertEqual(evs[0].start, date(2026, 12, 4))
+
+    def test_diagnostics_exposes_only_counts_and_zero_pii(self) -> None:
+        diag_mod = _load_submodule("diagnostics")
+        entry = sys.modules["homeassistant.config_entries"].ConfigEntry(
+            "e1",
+            data={
+                "children": [
+                    {
+                        "name": "SecretChildName",
+                        "sensor_entity_id": "sensor.secret_school_child",
+                        "calendar_entity_id": "calendar.skoleskema_child",
+                        "institution_type": "school",
+                    }
+                ]
+            },
+            options={"evening_flip_hour": 16, "enable_posts_messages": True},
+        )
+
+        class FakeCoord:
+            completed_ids = {"a1": "2026-12-01"}
+            data = {
+                "parserVersion": "0.3.2",
+                "elapsedMs": 42,
+                "actions": [{"id": "a1", "title": "SecretTitle", "child": "SecretChildName"}],
+                "husk": [{"id": "a1", "title": "SecretTitle"}],
+                "parentTasks": [],
+                "postSummaries": [{"id": "p1", "title": "SecretPost", "relevant": True}],
+            }
+
+        class FakeHass:
+            data = {"aula_smart": {"e1": FakeCoord()}}
+
+        diag = asyncio.run(
+            diag_mod.async_get_config_entry_diagnostics(FakeHass(), entry)
+        )
+        dumped = json.dumps(diag)
+        self.assertNotIn("SecretChildName", dumped)
+        self.assertNotIn("SecretTitle", dumped)
+        self.assertNotIn("SecretPost", dumped)
+        self.assertNotIn("sensor.secret_school_child", dumped)
+        self.assertEqual(diag["counts"]["husk_count"], 1)
+        self.assertEqual(diag["counts"]["posts_relevant"], 1)
+        self.assertEqual(diag["children_summary"]["count"], 1)
+
+    def test_multi_child_discovery_status_and_lessons_1_to_4_children(self) -> None:
+        @dataclass
+        class FakeState:
+            entity_id: str
+            state: str
+            attributes: dict
+
+        class FakeStates:
+            def __init__(self, states):
+                self._states = states
+
+            def async_all(self, domain):
+                return [s for s in self._states if s.entity_id.startswith(f"{domain}.")]
+
+            def get(self, eid):
+                return next((s for s in self._states if s.entity_id == eid), None)
+
+        class FakeServices:
+            def __init__(self, cal_events):
+                self._cal_events = cal_events
+
+            def has_service(self, _domain, _service):
+                return False
+
+            async def async_call(self, domain, service, data, **_kw):
+                if domain == "calendar" and service == "get_events":
+                    eid = data["entity_id"]
+                    return {eid: {"events": self._cal_events.get(eid, [])}}
+                return {}
+
+        long_comment = "A" * 110
+        child_specs = [
+            (
+                "Emil",
+                "sensor.nord_skole_emil",
+                "calendar.skoleskema_emil",
+                "7",
+                {
+                    "friendly_name": "Nord Skole Emil",
+                    "ugeplan": "<h3>Onsdag 2/12</h3><p>Husk idrætstøj og drikkedunk.</p>",
+                    "checkInTime": "08:02",
+                    "checkOutTime": "n/a",
+                    "entryTime": "08:00",
+                    "exitTime": "15:30",
+                    "exitWith": "Far",
+                    "location": "SFO Nord",
+                    "comment": long_comment,
+                },
+            ),
+            (
+                "Alma",
+                "sensor.skovbo_alma",
+                "calendar.skoleskema_alma",
+                "Kommet/Til stede",
+                {
+                    "friendly_name": "Skovbo Alma",
+                    "checkInTime": "07:50",
+                    "exitTime": "15:00",
+                    "location": "Rød stue",
+                    "comment": "Skovtur efter frokost",
+                },
+            ),
+            (
+                "Noah",
+                "sensor.nord_skole_noah",
+                "calendar.skoleskema_noah",
+                "Hentet",
+                {
+                    "friendly_name": "Nord Skole Noah",
+                    "ugeplan": "<h3>Torsdag 3/12</h3><p>Husk biblioteksbøger i tasken.</p>",
+                    "checkInTime": "07:58",
+                    "checkOutTime": "14:40",
+                    "exitWith": "Mor",
+                },
+            ),
+            (
+                "Freja",
+                "sensor.solstuen_freja",
+                "",
+                "Kommet/Til stede",
+                {
+                    "friendly_name": "Solstuen Freja",
+                    "checkInTime": "08:10",
+                    "entryTime": "08:15",
+                    "exitTime": "15:15",
+                    "location": "Vuggestuen",
+                },
+            ),
+        ]
+
+        emil_events = [
+            {
+                "summary": "Generelt om ugen",
+                "start": "2026-12-01",
+                "end": "2026-12-02",
+            },
+            {
+                "summary": "Idræt",
+                "start": "2026-12-01T10:00:00+01:00",
+                "end": "2026-12-01T11:30:00+01:00",
+                "location": "Hal 1",
+            },
+            {
+                "summary": "Dansk",
+                "start": "2026-12-01T08:15:00+01:00",
+                "end": "2026-12-01T09:45:00+01:00",
+                "location": "Lokale 12",
+            },
+        ] + [
+            {
+                "summary": f"Fag {idx:02d}",
+                "start": f"2026-12-02T{8 + idx // 2:02d}:{(idx % 2) * 30:02d}:00+01:00",
+                "end": f"2026-12-02T{8 + idx // 2:02d}:{(idx % 2) * 30 + 25:02d}:00+01:00",
+                "location": f"Rum {idx}",
+            }
+            for idx in range(12)
+        ]
+
+        for count in (1, 2, 3, 4):
+            subset = child_specs[:count]
+            states_list = []
+            cal_map = {}
+            for _name, sensor_id, cal_id, st_val, attrs in subset:
+                states_list.append(FakeState(sensor_id, st_val, attrs))
+                if cal_id:
+                    states_list.append(FakeState(cal_id, "off", {}))
+                    cal_map[cal_id] = emil_events if cal_id.endswith("emil") else []
+
+            class FakeHass:
+                states = FakeStates(states_list)
+                services = FakeServices(cal_map)
+                data = {}
+
+            hass = FakeHass()
+            found = self.collector.discover_aula_children(hass)
+            self.assertEqual(len(found), count)
+
+            payload, snapshot = asyncio.run(
+                self.collector.async_collect_reconcile_and_snapshot(
+                    hass,
+                    children_cfg=found,
+                    enabled_gear_rules=["idraet"],
+                    evening_flip_hour=16,
+                    enable_posts_messages=False,
+                    use_onnx_gate=False,
+                    notes=[],
+                )
+            )
+            self.assertEqual(len(payload["children"]), count)
+            self.assertEqual(len(snapshot["children_status"]), count)
+
+            emil_st = next(s for s in snapshot["children_status"] if s["name"] == "Emil")
+            self.assertEqual(emil_st["presence_state"], "SFO")
+            self.assertEqual(emil_st["check_in"], "08:02")
+            self.assertIsNone(emil_st["check_out"])
+            self.assertEqual(emil_st["expected_in"], "08:00")
+            self.assertEqual(emil_st["expected_out"], "15:30")
+            self.assertEqual(emil_st["picked_up_by"], "Far")
+            self.assertEqual(emil_st["location"], "SFO Nord")
+            self.assertLessEqual(len(emil_st["comment"]), 80)
+
+            today_ls = snapshot["today_lessons"]["Emil"]
+            self.assertEqual([l["subject"] for l in today_ls], ["Dansk", "Idræt"])
+            self.assertEqual(today_ls[0]["start"], "08:15")
+            self.assertEqual(today_ls[0]["end"], "09:45")
+            self.assertEqual(today_ls[0]["note"], "Lokale 12")
+            self.assertEqual(len(snapshot["tomorrow_lessons"]["Emil"]), 10)
+
+    def test_sensor_exposes_merged_status_lessons_and_stays_under_recorder_budget(
+        self,
+    ) -> None:
+        entry = sys.modules["homeassistant.config_entries"].ConfigEntry("e1")
+        children = ["Emil", "Alma", "Noah", "Freja"]
+
+        class HeavyCoord:
+            completed_ids = {}
+            data = {
+                "today": "2026-12-01",
+                "parserVersion": "0.3.2",
+                "updated": "2026-12-01T17:30:00Z",
+                "children": [
+                    {"name": name, "showTomorrow": True, "flipReason": "evening"}
+                    for name in children
+                ],
+                "children_status": [
+                    {
+                        "name": name,
+                        "institution_type": "school",
+                        "presence_state": "SFO",
+                        "check_in": "08:00",
+                        "check_out": None,
+                        "expected_in": "08:00",
+                        "expected_out": "15:30",
+                        "picked_up_by": "Far",
+                        "location": "SFO Nord",
+                        "comment": "Kort note",
+                    }
+                    for name in children
+                ],
+                "today_lessons": {
+                    name: [
+                        {
+                            "subject": f"Fag {idx} for {name}",
+                            "start": f"{8 + idx // 2:02d}:00",
+                            "end": f"{8 + idx // 2:02d}:45",
+                            "note": f"Bygning A lokale {idx} med ekstra info",
+                        }
+                        for idx in range(10)
+                    ]
+                    for name in children
+                },
+                "tomorrow_lessons": {
+                    name: [
+                        {
+                            "subject": f"I morgen {idx} for {name}",
+                            "start": f"{8 + idx // 2:02d}:00",
+                            "end": f"{8 + idx // 2:02d}:45",
+                            "note": f"Hal {idx} ved idrætscenteret",
+                        }
+                        for idx in range(10)
+                    ]
+                    for name in children
+                },
+                "husk": [
+                    {
+                        "id": f"h{idx}",
+                        "child": children[idx % 4],
+                        "date": "2026-12-02",
+                        "title": f"Husk udstyr nummer {idx} til skoledagen",
+                        "quote": "Længere kildecitat fra ugeplanen " * 5,
+                    }
+                    for idx in range(24)
+                ],
+            }
+
+        family_sensor = self.sensor_mod.AulaFamilyHuskSensor(HeavyCoord(), entry)
+        f_attrs = family_sensor.extra_state_attributes
+        self.assertEqual(len(f_attrs["children_status"]), 4)
+        self.assertTrue(f_attrs["children_status"][0]["show_tomorrow"])
+        self.assertEqual(f_attrs["children_status"][0]["flip_reason"], "evening")
+        # Under 14KB Recorder budget, redundant today_lessons/tomorrow_lessons are dropped
+        # before trimming active_lessons or 4-child items.
+        self.assertEqual(len(f_attrs["items"]), 24)
+        self.assertEqual({item["child"] for item in f_attrs["items"]}, set(children))
+        for child_name in children:
+            self.assertIn(child_name, f_attrs["active_lessons"])
+            self.assertEqual(len(f_attrs["active_lessons"][child_name]), 10)
+        f_bytes = len(json.dumps(f_attrs, ensure_ascii=False).encode("utf-8"))
+        self.assertLess(f_bytes, 14336)
+
+        child_sensor = self.sensor_mod.AulaChildHuskSensor(HeavyCoord(), entry, "Emil")
+        c_attrs = child_sensor.extra_state_attributes
+        self.assertEqual(len(c_attrs["children_status"]), 1)
+        self.assertEqual(c_attrs["children_status"][0]["presence_state"], "SFO")
+        self.assertTrue(c_attrs["children_status"][0]["show_tomorrow"])
+        self.assertIsInstance(c_attrs["today_lessons"], list)
+        self.assertIsInstance(c_attrs["tomorrow_lessons"], list)
+        c_bytes = len(json.dumps(c_attrs, ensure_ascii=False).encode("utf-8"))
+        self.assertLess(c_bytes, 14336)
+
+    def test_school_bag_ready_binary_sensor_transitions(self) -> None:
+        entry = sys.modules["homeassistant.config_entries"].ConfigEntry("e1")
+
+        class FakeCoord:
+            def __init__(self, husk_items):
+                self.completed_ids = {}
+                self.data = {
+                    "today": "2026-12-01",
+                    "children": [
+                        {"name": "Emil", "showTomorrow": True, "flipReason": "evening"}
+                    ],
+                    "husk": husk_items,
+                }
+
+        # 0 active-day items -> ready (True, 100%)
+        empty_coord = FakeCoord([])
+        bs_empty = self.bs_mod.AulaSchoolBagReadyBinarySensor(empty_coord, entry)
+        self.assertEqual(bs_empty._attr_name, "Klar til skole")
+        self.assertEqual(bs_empty._attr_icon, "mdi:bag-checked")
+        self.assertTrue(bs_empty.is_on)
+        self.assertEqual(bs_empty.extra_state_attributes["percent_ready"], 100)
+        self.assertEqual(bs_empty.extra_state_attributes["active_day"], "2026-12-02")
+
+        # 2 active-day items + 1 unrelated day item -> False -> 50% -> True (100%)
+        coord = FakeCoord(
+            [
+                {"id": "a1", "child": "Emil", "date": "2026-12-02", "title": "Idrætstøj"},
+                {"id": "a2", "child": "Alma", "date": "2026-12-02", "title": "Regntøj"},
+                {"id": "a3", "child": "Emil", "date": "2026-12-01", "title": "Gammel"},
+            ]
+        )
+        bs = self.bs_mod.AulaSchoolBagReadyBinarySensor(coord, entry)
+        self.assertFalse(bs.is_on)
+        self.assertEqual(
+            bs.extra_state_attributes,
+            {
+                "active_day": "2026-12-02",
+                "active_day_label": "I morgen",
+                "is_weekend_rollover": False,
+                "total_active": 2,
+                "completed_active": 0,
+                "remaining_active": 2,
+                "percent_ready": 0,
+                "summary": "Emil: Idrætstøj · Alma: Regntøj",
+                "source_unavailable": False,
+            },
+        )
+
+        coord.completed_ids["a1"] = "2026-12-01"
+        self.assertFalse(bs.is_on)
+        self.assertEqual(bs.extra_state_attributes["completed_active"], 1)
+        self.assertEqual(bs.extra_state_attributes["remaining_active"], 1)
+        self.assertEqual(bs.extra_state_attributes["percent_ready"], 50)
+
+        coord.completed_ids["a2"] = "2026-12-01"
+        self.assertTrue(bs.is_on)
+        self.assertEqual(bs.extra_state_attributes["completed_active"], 2)
+        self.assertEqual(bs.extra_state_attributes["remaining_active"], 0)
+        self.assertEqual(bs.extra_state_attributes["percent_ready"], 100)
+
+    def test_refresh_button_triggers_force_refresh(self) -> None:
+        entry = sys.modules["homeassistant.config_entries"].ConfigEntry("e1")
+
+        class FakeCoord:
+            def __init__(self):
+                self.force_calls = 0
+
+            async def async_force_refresh(self):
+                self.force_calls += 1
+
+        coord = FakeCoord()
+        added = []
+
+        class FakeHass:
+            data = {"aula_smart": {"e1": coord}}
+
+        asyncio.run(self.btn_mod.async_setup_entry(FakeHass(), entry, added.extend))
+        self.assertEqual(len(added), 1)
+        btn = added[0]
+        self.assertEqual(btn._attr_name, "Opdater nu")
+        self.assertEqual(btn._attr_icon, "mdi:refresh")
+        asyncio.run(btn.async_press())
+        self.assertEqual(coord.force_calls, 1)
+
+    def test_weekend_rollover_active_day_labels_and_lessons(self) -> None:
+        get_active = self.coordinator_mod.get_active_date_iso
+        fmt_label = self.coordinator_mod.format_active_day_label
+        is_rollover = self.coordinator_mod.is_weekend_rollover
+
+        # Regular Thursday evening -> Friday ("I morgen"), no weekend rollover
+        self.assertEqual(get_active("2026-12-10", True), "2026-12-11")
+        self.assertEqual(fmt_label("2026-12-10", "2026-12-11"), "I morgen")
+        self.assertFalse(is_rollover("2026-12-10", True))
+
+        # Friday daytime -> Friday ("I dag"), no rollover
+        self.assertEqual(get_active("2026-12-11", False), "2026-12-11")
+        self.assertEqual(fmt_label("2026-12-11", "2026-12-11"), "I dag")
+        self.assertFalse(is_rollover("2026-12-11", False))
+
+        # Friday evening -> Monday 14/12 ("Mandag 14/12"), rollover=True
+        self.assertEqual(get_active("2026-12-11", True), "2026-12-14")
+        self.assertEqual(fmt_label("2026-12-11", "2026-12-14"), "Mandag 14/12")
+        self.assertTrue(is_rollover("2026-12-11", True))
+
+        # Saturday & Sunday (both show_tomorrow False/True) -> Monday 14/12
+        for weekend_iso in ("2026-12-12", "2026-12-13"):
+            for show_tmr in (False, True):
+                active = get_active(weekend_iso, show_tmr)
+                self.assertEqual(active, "2026-12-14")
+                self.assertEqual(fmt_label(weekend_iso, active), "Mandag 14/12")
+                self.assertTrue(is_rollover(weekend_iso, show_tmr))
+
+        # End-to-end check on sensors & binary_sensor on Friday evening (2026-12-11)
+        entry = sys.modules["homeassistant.config_entries"].ConfigEntry("e1")
+        monday_lessons = [{"subject": "Matematik", "start": "08:15", "end": "09:45", "note": "Lokale 4"}]
+        friday_lessons = [{"subject": "Dansk", "start": "08:15", "end": "09:45", "note": None}]
+
+        class WeekendCoord:
+            completed_ids = {}
+            data = {
+                "today": "2026-12-11",
+                "updated": "2026-12-11T17:15:00Z",
+                "children": [{"name": "Emil", "showTomorrow": True, "flipReason": "checked_out"}],
+                "children_status": [
+                    {
+                        "name": "Emil",
+                        "institution_type": "school",
+                        "presence_state": "Hentet",
+                        "picked_up_by": "Anders Jensen (Far)",
+                        "show_tomorrow": True,
+                        "flip_reason": "checked_out",
+                    }
+                ],
+                "today_lessons": {"Emil": friday_lessons},
+                "tomorrow_lessons": {"Emil": []},
+                "next_school_day_lessons": {"Emil": monday_lessons},
+                "lessons_by_date": {
+                    "2026-12-11": {"Emil": friday_lessons},
+                    "2026-12-12": {"Emil": []},
+                    "2026-12-14": {"Emil": monday_lessons},
+                },
+                "husk": [
+                    {"id": "m1", "child": "Emil", "date": "2026-12-14", "title": "Husk idrætstøj"},
+                ],
+            }
+
+        coord = WeekendCoord()
+        fam = self.sensor_mod.AulaFamilyHuskSensor(coord, entry).extra_state_attributes
+        self.assertEqual(fam["active_day"], "2026-12-14")
+        self.assertEqual(fam["active_day_label"], "Mandag 14/12")
+        self.assertTrue(fam["is_weekend_rollover"])
+        self.assertEqual(len(fam["active_day_items"]), 1)
+        self.assertEqual(fam["active_lessons"]["Emil"], monday_lessons)
+        self.assertEqual(fam["children_status"][0]["picked_up_short"], "Far")
+
+        child = self.sensor_mod.AulaChildHuskSensor(coord, entry, "Emil").extra_state_attributes
+        self.assertEqual(child["active_date"], "2026-12-14")
+        self.assertEqual(child["active_day"], "2026-12-14")
+        self.assertEqual(child["active_day_label"], "Mandag 14/12")
+        self.assertTrue(child["is_weekend_rollover"])
+        self.assertEqual(child["active_lessons"], monday_lessons)
+        self.assertEqual(len(child["active_items"]), 1)
+
+        bs = self.bs_mod.AulaSchoolBagReadyBinarySensor(coord, entry)
+        self.assertFalse(bs.is_on)
+        self.assertEqual(bs.extra_state_attributes["active_day"], "2026-12-14")
+        self.assertEqual(bs.extra_state_attributes["active_day_label"], "Mandag 14/12")
+        self.assertTrue(bs.extra_state_attributes["is_weekend_rollover"])
+        self.assertEqual(bs.extra_state_attributes["total_active"], 1)
+
+        # Collector collects Monday lessons on Friday evening into next_school_day_lessons
+        dt_mod = sys.modules["homeassistant.util.dt"]
+        orig_now = dt_mod.now
+        dt_mod.now = lambda: datetime(2026, 12, 11, 17, 30, tzinfo=timezone.utc)
+        try:
+            @dataclass
+            class FakeState:
+                entity_id: str
+                state: str
+                attributes: dict
+
+            class FakeStates:
+                def __init__(self, items):
+                    self._items = items
+
+                def get(self, eid):
+                    return next((s for s in self._items if s.entity_id == eid), None)
+
+            class FakeServices:
+                def has_service(self, _d, _s):
+                    return False
+
+                async def async_call(self, domain, service, data, **_kw):
+                    if domain == "calendar" and service == "get_events":
+                        return {
+                            data["entity_id"]: {
+                                "events": [
+                                    {
+                                        "summary": "Svømning",
+                                        "start": "2026-12-14T09:00:00+01:00",
+                                        "end": "2026-12-14T10:30:00+01:00",
+                                        "location": "Svømmehal",
+                                    }
+                                ]
+                            }
+                        }
+                    return {}
+
+            class FakeHass:
+                states = FakeStates(
+                    [
+                        FakeState("sensor.skole_emil", "Hentet", {"exitWith": "Anders Jensen (Far)"}),
+                        FakeState("calendar.skoleskema_emil", "off", {}),
+                    ]
+                )
+                services = FakeServices()
+                data = {}
+
+            _payload, snap = asyncio.run(
+                self.collector.async_collect_reconcile_and_snapshot(
+                    FakeHass(),
+                    children_cfg=[
+                        {
+                            "name": "Emil",
+                            "sensor_entity_id": "sensor.skole_emil",
+                            "calendar_entity_id": "calendar.skoleskema_emil",
+                            "institution_type": "school",
+                        }
+                    ],
+                    enabled_gear_rules=["svoemning"],
+                    evening_flip_hour=16,
+                    enable_posts_messages=False,
+                    use_onnx_gate=False,
+                    notes=[],
+                )
+            )
+            self.assertEqual(snap["tomorrow_lessons"]["Emil"], [])
+            self.assertEqual(snap["next_school_day_lessons"]["Emil"][0]["subject"], "Svømning")
+            self.assertEqual(snap["lessons_by_date"]["2026-12-14"]["Emil"][0]["subject"], "Svømning")
+            self.assertEqual(snap["children_status"][0]["picked_up_by"], "Anders Jensen (Far)")
+            self.assertEqual(snap["children_status"][0]["picked_up_short"], "Far")
+        finally:
+            dt_mod.now = orig_now
+
+    def test_picked_up_short_formatting(self) -> None:
+        fmt = self.collector.format_picked_up_short
+        self.assertEqual(fmt("Anders Jensen (Far)"), "Far")
+        self.assertEqual(fmt("Mette Holm Madsen (Mor)"), "Mor")
+        self.assertEqual(fmt("Kirsten Møller (Bedstemor)"), "Bedstemor")
+        self.assertEqual(fmt("Bodil Lund (Farmor)"), "Farmor")
+        self.assertEqual(fmt("Sofie Hansen"), "Sofie")
+        self.assertEqual(fmt("Far"), "Far")
+        self.assertEqual(fmt("Sofie Hansen (Kontaktperson i klubben)"), "Sofie")
+        long_word = fmt("ChristofferAlexanderHansen")
+        self.assertIsNotNone(long_word)
+        self.assertLessEqual(len(long_word), 16)
+        self.assertTrue(long_word.endswith("…"))
+        self.assertIsNone(fmt(None))
+        self.assertIsNone(fmt(""))
+        self.assertIsNone(fmt("n/a"))
+
+    def test_timetable_subject_cleaning_and_abbreviations(self) -> None:
+        clean = self.collector._clean_lesson_subject
+        cases = {
+            "DAN, Anders Holm": "Dansk",
+            "MAT, Mette Bak": "Matematik",
+            "IDR, VIKAR: Søren Lind": "Idræt",
+            "ENG, Kirsten Krogh": "Engelsk",
+            "BIL, Lasse Nørgaard": "Billedkunst",
+            "MUS, Trine Dal": "Musik",
+            "N/T, Henrik Holm": "Natur/Tek",
+            "NT, Henrik Holm": "Natur/Tek",
+            "KRI, Louise Møller": "Kristendom",
+            "HDS, Sofie Kjær": "Håndværk",
+            "H&D, Sofie Kjær": "Håndværk",
+            "SVØ, Jakob Friis": "Svømning",
+            "BIB, Karen Vester": "Bibliotek",
+            "USU, Thomas Bruun": "Understøttende",
+            "BHK, Rikke Dam": "Børnehaveklasse",
+            "Mini SFO, Anders Holm": "SFO",
+            "Udeskole, Anders Holm": "Udeskole",
+            "Idræt": "Idræt",
+        }
+        for raw, expected in cases.items():
+            self.assertEqual(clean(raw), expected, raw)
+
+    def test_timetable_utc_conversion_overlay_suppression_and_merging(self) -> None:
+        dt_mod = sys.modules["homeassistant.util.dt"]
+        orig_now = dt_mod.now
+        dt_mod.now = lambda: datetime(2026, 12, 11, 17, 30, tzinfo=ZoneInfo("Europe/Copenhagen"))
+        try:
+            @dataclass
+            class FakeState:
+                entity_id: str
+                state: str
+                attributes: dict
+
+            class FakeStates:
+                def __init__(self, items):
+                    self._items = items
+
+                def get(self, eid):
+                    return next((s for s in self._items if s.entity_id == eid), None)
+
+            monday_events = [
+                # Double IDR lesson in UTC (+00:00 -> CET +01:00 = 08:00-09:30) + PÆD overlays + dup
+                {
+                    "summary": "IDR, VIKAR: Søren Lind",
+                    "start": "2026-12-14T07:00:00+00:00",
+                    "end": "2026-12-14T07:45:00+00:00",
+                    "location": "Hal 1",
+                },
+                {
+                    "summary": "PÆD, Lasse Nørgaard",
+                    "start": "2026-12-14T07:00:00+00:00",
+                    "end": "2026-12-14T07:45:00+00:00",
+                },
+                {
+                    "summary": "IDR, Mette Bak",
+                    "start": "2026-12-14T07:00:00+00:00",
+                    "end": "2026-12-14T07:45:00+00:00",
+                },
+                {
+                    "summary": "IDR, VIKAR: Søren Lind",
+                    "start": "2026-12-14T07:45:00Z",
+                    "end": "2026-12-14T08:30:00Z",
+                },
+                {
+                    "summary": "PÆD, Lasse Nørgaard",
+                    "start": "2026-12-14T07:45:00Z",
+                    "end": "2026-12-14T08:30:00Z",
+                },
+                # 4x consecutive DAN blocks (10:00-13:00 CET) + Støt/TIMA overlays
+                {
+                    "summary": "DAN, Anders Holm",
+                    "start": "2026-12-14T09:00:00+00:00",
+                    "end": "2026-12-14T09:45:00+00:00",
+                    "location": "Lokale 4",
+                },
+                {
+                    "summary": "Støt, Henrik Holm",
+                    "start": "2026-12-14T09:00:00+00:00",
+                    "end": "2026-12-14T09:45:00+00:00",
+                },
+                {
+                    "summary": "TIMA, Trine Dal",
+                    "start": "2026-12-14T09:00:00+00:00",
+                    "end": "2026-12-14T09:45:00+00:00",
+                },
+                {
+                    "summary": "DAN, Anders Holm",
+                    "start": "2026-12-14T09:45:00+00:00",
+                    "end": "2026-12-14T10:30:00+00:00",
+                },
+                {
+                    "summary": "DAN, Anders Holm",
+                    "start": "2026-12-14T10:30:00+00:00",
+                    "end": "2026-12-14T11:15:00+00:00",
+                },
+                {
+                    "summary": "DAN, Anders Holm",
+                    "start": "2026-12-14T11:15:00+00:00",
+                    "end": "2026-12-14T12:00:00+00:00",
+                },
+                # Mini SFO + standalone Støtte at unoccupied slot + all-day Bibliotek
+                {
+                    "summary": "Mini SFO, Anders Holm",
+                    "start": "2026-12-14T12:00:00+00:00",
+                    "end": "2026-12-14T13:00:00+00:00",
+                },
+                {
+                    "summary": "Støtte, Karen Vester",
+                    "start": "2026-12-14T13:15:00+00:00",
+                    "end": "2026-12-14T14:00:00+00:00",
+                },
+                {
+                    "summary": "BIB, Karen Vester",
+                    "start": "2026-12-14",
+                    "end": "2026-12-15",
+                },
+            ]
+
+            class FakeServices:
+                def has_service(self, _d, _s):
+                    return False
+
+                async def async_call(self, domain, service, data, **_kw):
+                    if domain == "calendar" and service == "get_events":
+                        return {data["entity_id"]: {"events": monday_events}}
+                    return {}
+
+            class FakeHass:
+                states = FakeStates(
+                    [
+                        FakeState("sensor.skole_emil", "Hentet", {}),
+                        FakeState("calendar.skoleskema_emil", "off", {}),
+                    ]
+                )
+                services = FakeServices()
+                data = {}
+
+            payload, snap = asyncio.run(
+                self.collector.async_collect_reconcile_and_snapshot(
+                    FakeHass(),
+                    children_cfg=[
+                        {
+                            "name": "Emil",
+                            "sensor_entity_id": "sensor.skole_emil",
+                            "calendar_entity_id": "calendar.skoleskema_emil",
+                            "institution_type": "school",
+                        }
+                    ],
+                    enabled_gear_rules=["idraet", "bibliotek"],
+                    evening_flip_hour=16,
+                    enable_posts_messages=False,
+                    use_onnx_gate=False,
+                    notes=[],
+                )
+            )
+            mon = snap["next_school_day_lessons"]["Emil"]
+            self.assertEqual(
+                [(x["start"], x["end"], x["subject"]) for x in mon],
+                [
+                    ("08:00", "09:30", "Idræt"),
+                    ("10:00", "13:00", "Dansk"),
+                    ("13:00", "14:00", "SFO"),
+                    ("14:15", "15:00", "Støtte"),
+                    (None, None, "Bibliotek"),
+                ],
+            )
+            self.assertEqual(mon[0]["note"], "Hal 1")
+            self.assertEqual(mon[1]["note"], "Lokale 4")
+            # Engine payload preserves exact gear subjects (Idræt, Bibliotek) cleanly
+            engine_subjects = [x["subject"] for x in payload["children"][0]["timetableLessons"]]
+            self.assertIn("Idræt", engine_subjects)
+            self.assertIn("Bibliotek", engine_subjects)
+            self.assertNotIn("PÆD", engine_subjects)
+            self.assertNotIn("Støt", engine_subjects)
+            self.assertNotIn("TIMA", engine_subjects)
+        finally:
+            dt_mod.now = orig_now
+
+    def test_collect_children_status_upgrades_stale_school_to_kindergarten(self) -> None:
+        @dataclass
+        class FakeState:
+            entity_id: str
+            state: str
+            attributes: dict
+
+        class FakeStates:
+            def __init__(self, items):
+                self._items = items
+
+            def get(self, eid):
+                return next((s for s in self._items if s.entity_id == eid), None)
+
+        class FakeHass:
+            states = FakeStates(
+                [
+                    FakeState(
+                        "sensor.skovbo_alma",
+                        "Kommet/Til stede",
+                        {"ugeplan": "Not available", "checkInTime": "07:55"},
+                    ),
+                    FakeState("calendar.skoleskema_alma", "off", {}),
+                    FakeState(
+                        "sensor.nord_skole_emil",
+                        "7",
+                        {"ugeplan": "Not available", "checkInTime": "08:00"},
+                    ),
+                    FakeState("calendar.skoleskema_emil", "off", {}),
+                    FakeState(
+                        "sensor.nord_skole_noah",
+                        "Kommet/Til stede",
+                        {
+                            "ugeplan": "<h3>Mandag 14/12</h3><p>Dansk og matematik. Husk madpakke og drikkedunk.</p>",
+                            "checkInTime": "08:00",
+                        },
+                    ),
+                    FakeState("calendar.skoleskema_noah", "off", {}),
+                ]
+            )
+
+            class _Services:
+                def has_service(self, _d, _s):
+                    return False
+
+                async def async_call(self, domain, service, data, **_kw):
+                    if domain == "calendar" and service == "get_events":
+                        eid = data["entity_id"]
+                        if eid == "calendar.skoleskema_emil":
+                            return {
+                                eid: {
+                                    "events": [
+                                        {
+                                            "summary": "DAN, Anders Holm",
+                                            "start": "2026-12-02T07:00:00+00:00",
+                                            "end": "2026-12-02T07:45:00+00:00",
+                                        }
+                                    ]
+                                }
+                            }
+                        return {eid: {"events": []}}
+                    return {}
+
+            services = _Services()
+            data = {}
+
+        # Direct status check when no calendar is configured
+        direct = self.collector.collect_children_status(
+            FakeHass(),
+            [
+                {
+                    "name": "Alma",
+                    "sensor_entity_id": "sensor.skovbo_alma",
+                    "calendar_entity_id": "",
+                    "institution_type": "school",
+                }
+            ],
+        )
+        self.assertEqual(direct[0]["institution_type"], "kindergarten")
+
+        # Full reconcile+snapshot when Aula creates an empty calendar for kindergarten
+        payload, snap = asyncio.run(
+            self.collector.async_collect_reconcile_and_snapshot(
+                FakeHass(),
+                children_cfg=[
+                    {
+                        "name": "Alma",
+                        "sensor_entity_id": "sensor.skovbo_alma",
+                        "calendar_entity_id": "calendar.skoleskema_alma",
+                        "institution_type": "school",  # stale + empty cal + "Not available" -> kindergarten
+                    },
+                    {
+                        "name": "Emil",
+                        "sensor_entity_id": "sensor.nord_skole_emil",
+                        "calendar_entity_id": "calendar.skoleskema_emil",
+                        "institution_type": "school",  # has lessons -> stays school
+                    },
+                    {
+                        "name": "Noah",
+                        "sensor_entity_id": "sensor.nord_skole_noah",
+                        "calendar_entity_id": "calendar.skoleskema_noah",
+                        "institution_type": "school",  # empty cal, substantive ugeplan -> stays school
+                    },
+                ],
+                enabled_gear_rules=["idraet"],
+                evening_flip_hour=16,
+                enable_posts_messages=False,
+                use_onnx_gate=False,
+                notes=[],
+            )
+        )
+        snap_types = {s["name"]: s["institution_type"] for s in snap["children_status"]}
+        payload_types = {c["name"]: c["institutionType"] for c in payload["children"]}
+        self.assertEqual(snap_types, {"Alma": "kindergarten", "Emil": "school", "Noah": "school"})
+        self.assertEqual(payload_types, {"Alma": "kindergarten", "Emil": "school", "Noah": "school"})
+
+
+class TestV050RichDataAndWebSocket(unittest.TestCase):
+    def setUp(self) -> None:
+        _install_ha_stubs()
+        self.const = _load_submodule("const")
+        self.collector = _load_submodule("aula_collector")
+        self.rich_data = _load_submodule("rich_data")
+        self.coordinator_mod = _load_submodule("coordinator")
+        self.ws_mod = _load_submodule("websocket_api")
+        self.sensor_mod = _load_submodule("sensor")
+        self.todo_mod = _load_submodule("todo")
+        self.cal_mod = _load_submodule("calendar")
+        self.bs_mod = _load_submodule("binary_sensor")
+        self.engine_mod = _load_submodule("engine_client")
+
+    def _make_fake_conn(self):
+        class _FakeConn:
+            def __init__(self):
+                self.results = {}
+                self.errors = {}
+
+            def send_result(self, msg_id, payload=None):
+                self.results[msg_id] = payload
+
+            def send_error(self, msg_id, code, message):
+                self.errors[msg_id] = (code, message)
+
+        return _FakeConn()
+
+    def test_birthdays_and_meetings_autodiscovery_and_dedup(self) -> None:
+        class FakeState:
+            def __init__(self, entity_id: str, state: str, attributes: dict):
+                self.entity_id = entity_id
+                self.state = state
+                self.attributes = attributes
+
+        class FakeStates:
+            def __init__(self, items):
+                self._items = items
+
+            def async_all(self, domain=None):
+                return [s for s in self._items if not domain or s.entity_id.startswith(f"{domain}.")]
+
+            def get(self, eid):
+                return next((s for s in self._items if s.entity_id == eid), None)
+
+        class FakeServices:
+            async def async_call(self, domain, service, data, **_kw):
+                eid = data["entity_id"]
+                if eid == "calendar.fodselsdage_emil":
+                    return {
+                        eid: {
+                            "events": [
+                                {"summary": "Emil: 🎂 Freja (8)", "start": "2026-12-02"},
+                                {"summary": "Emil: 🎂 Freja (8)", "start": "2026-12-02"},  # duplicate
+                                {"summary": "Emil: 🎂 Gammel (8)", "start": "2026-11-30"},  # past
+                                {"summary": "Emil: 🎂 Sen (8)", "start": "2027-01-20"},  # > 35d
+                            ]
+                        }
+                    }
+                if eid == "calendar.samtaler_emil":
+                    return {
+                        eid: {
+                            "events": [
+                                {
+                                    "summary": "Emil: Skole-hjem samtale",
+                                    "start": "2026-12-10T14:30:00+00:00",
+                                    "end": "2026-12-10T15:00:00+00:00",
+                                    "location": "Lokale 12",
+                                },
+                                {
+                                    "summary": "Emil: For sent møde",
+                                    "start": "2027-03-10T14:30:00+00:00",
+                                    "end": "2027-03-10T15:00:00+00:00",
+                                },
+                            ]
+                        }
+                    }
+                return {eid: {"events": []}}
+
+        class FakeHass:
+            states = FakeStates([
+                FakeState("calendar.fodselsdage_emil", "off", {"friendly_name": "Fødselsdage Emil"}),
+                FakeState("calendar.samtaler_emil", "off", {"friendly_name": "Samtaler Emil"}),
+                FakeState("calendar.skoleskema_emil", "off", {}),
+            ])
+            services = FakeServices()
+
+        now_local = datetime(2026, 12, 1, 18, 0, tzinfo=ZoneInfo("Europe/Copenhagen"))
+        children_cfg = [{"name": "Emil", "sensor_entity_id": "sensor.nord_skole_emil"}]
+        bdays = asyncio.run(self.rich_data.async_fetch_birthdays(FakeHass(), children_cfg, now_local))
+        self.assertEqual(
+            bdays,
+            [{"date": "2026-12-02", "name": "Freja (8)", "child": "Emil", "days_until": 1}],
+        )
+        meetings = asyncio.run(self.rich_data.async_fetch_meetings(FakeHass(), children_cfg, now_local))
+        self.assertEqual(
+            meetings,
+            [
+                {
+                    "date": "2026-12-10",
+                    "start": "15:30",
+                    "end": "16:00",
+                    "summary": "Skole-hjem samtale",
+                    "location": "Lokale 12",
+                    "child": "Emil",
+                    "days_until": 9,
+                }
+            ],
+        )
+
+    def test_sleep_intervals_today_only_validation_rejects_yesterday(self) -> None:
+        class FakeState:
+            def __init__(self, entity_id: str, state: str, attributes: dict):
+                self.entity_id = entity_id
+                self.state = state
+                self.attributes = attributes
+
+        class FakeStates:
+            def __init__(self, items):
+                self._map = {s.entity_id: s for s in items}
+
+            def get(self, eid):
+                return self._map.get(eid)
+
+            def async_all(self, _d=None):
+                return list(self._map.values())
+
+        class FakeHass:
+            states = FakeStates([
+                FakeState(
+                    "sensor.skovbo_alma",
+                    "Kommet/Til stede",
+                    {
+                        "sleepIntervals": [
+                            # Yesterday's stale nap MUST be rejected!
+                            {
+                                "startTime": "2026-11-30T12:00:00+01:00",
+                                "endTime": "2026-11-30T13:30:00+01:00",
+                            },
+                            # Bare time with NO date MUST be rejected!
+                            {"startTime": "09:30", "endTime": "10:15"},
+                            # Valid today nap (UTC -> CET 12:15-13:45 = 90 min)
+                            {
+                                "startTime": "2026-12-01T11:15:00+00:00",
+                                "endTime": "2026-12-01T12:45:00+00:00",
+                            },
+                        ]
+                    },
+                ),
+                FakeState("sensor.nord_skole_emil", "Kommet/Til stede", {"sleepIntervals": []}),
+            ])
+
+        children_cfg = [
+            {"name": "Alma", "sensor_entity_id": "sensor.skovbo_alma", "institution_type": "nursery"},
+            {"name": "Emil", "sensor_entity_id": "sensor.nord_skole_emil", "institution_type": "school"},
+        ]
+        sleep_map = self.rich_data.extract_sleep_by_child(FakeHass(), children_cfg, "2026-12-01")
+        self.assertEqual(sleep_map, {"Alma": [{"start": "12:15", "end": "13:45", "duration_min": 90}]})
+        self.assertEqual(self.rich_data.format_sleep_summary(sleep_map["Alma"]), "12:15–13:45 (1t 30m)")
+        self.assertIsNone(self.rich_data.format_sleep_summary(sleep_map.get("Emil")))
+
+    def test_week_plans_sanitization_and_mon_fri_week_schedules(self) -> None:
+        class FakeState:
+            def __init__(self, entity_id: str, state: str, attributes: dict):
+                self.entity_id = entity_id
+                self.state = state
+                self.attributes = attributes
+
+        class FakeStates:
+            def __init__(self, items):
+                self._map = {s.entity_id: s for s in items}
+
+            def get(self, eid):
+                return self._map.get(eid)
+
+            def async_all(self, _d=None):
+                return list(self._map.values())
+
+        class FakeServices:
+            async def async_call(self, _d, _s, data, **_kw):
+                eid = data["entity_id"]
+                if eid == "calendar.skoleskema_emil":
+                    return {
+                        eid: {
+                            "events": [
+                                {"summary": "IDR, Anders Holm", "start": "2026-11-30T07:00:00+00:00", "end": "2026-11-30T07:45:00+00:00"},
+                                {"summary": "PÆD, Støtte Person", "start": "2026-11-30T07:00:00+00:00", "end": "2026-11-30T07:45:00+00:00"},
+                                {"summary": "IDR, Anders Holm", "start": "2026-11-30T07:45:00+00:00", "end": "2026-11-30T08:30:00+00:00"},
+                                {"summary": "MAT, Sofie Holm", "start": "2026-12-02T09:00:00+00:00", "end": "2026-12-02T09:45:00+00:00"},
+                            ]
+                        }
+                    }
+                return {eid: {"events": []}}
+
+        class FakeHass:
+            states = FakeStates([
+                FakeState(
+                    "sensor.nord_skole_emil",
+                    "Kommet/Til stede",
+                    {
+                        "ugeplan": '<script>alert(1)</script><style>.x{}</style><h3 onclick="bad()">Mandag</h3><p>Husk <a href="javascript:alert(1)">madpakke</a></p><ul><li>Drikkedunk</li></ul>',
+                        "ugeplan_next": "<p>Næste uge: Julehygge</p>",
+                    },
+                ),
+                FakeState("sensor.skovbo_alma", "Kommet/Til stede", {"ugeplan": "Not available"}),
+                FakeState("calendar.skoleskema_emil", "off", {}),
+            ])
+            services = FakeServices()
+
+        children_cfg = [
+            {"name": "Emil", "sensor_entity_id": "sensor.nord_skole_emil", "calendar_entity_id": "calendar.skoleskema_emil", "institution_type": "school"},
+            {"name": "Alma", "sensor_entity_id": "sensor.skovbo_alma", "calendar_entity_id": "", "institution_type": "kindergarten"},
+        ]
+        plans = self.rich_data.build_week_plans(FakeHass(), children_cfg, date(2026, 12, 1))
+        self.assertIn("Emil", plans)
+        self.assertNotIn("Alma", plans)
+        cur = plans["Emil"]["current_html_clean"]
+        self.assertNotIn("<script", cur)
+        self.assertNotIn("alert(1)", cur)
+        self.assertNotIn("onclick", cur)
+        self.assertNotIn("javascript:", cur)
+        self.assertIn("Mandag", cur)
+        self.assertIn("Husk madpakke", cur)
+        self.assertIn("• Drikkedunk", cur)
+        self.assertEqual(plans["Emil"]["current_week_label"], "Uge 49")
+        self.assertEqual(plans["Emil"]["next_week_label"], "Uge 50")
+
+        now_local = datetime(2026, 12, 1, 18, 0, tzinfo=ZoneInfo("Europe/Copenhagen"))
+        sched = asyncio.run(self.rich_data.async_build_week_schedules(FakeHass(), children_cfg, now_local, "2026-12-02"))
+        self.assertEqual(len(sched["Emil"]), 5)
+        self.assertEqual([d["short_day"] for d in sched["Emil"]], ["Man", "Tir", "Ons", "Tor", "Fre"])
+        self.assertEqual(sched["Emil"][0]["lessons"], [{"subject": "Idræt", "start": "08:00", "end": "09:30", "note": None}])
+        self.assertEqual(sched["Emil"][2]["lessons"], [{"subject": "Matematik", "start": "10:00", "end": "10:45", "note": None}])
+
+    def test_dismiss_action_hides_across_all_platforms_and_restore_brings_back(self) -> None:
+        from homeassistant.config_entries import ConfigEntry
+
+        class FakeStates:
+            def get(self, _eid):
+                return None
+
+            def async_all(self, _d=None):
+                return []
+
+        class FakeHass:
+            states = FakeStates()
+            data = {}
+
+        entry = ConfigEntry(
+            entry_id="e_dismiss",
+            data={"children": [{"name": "Emil", "sensor_entity_id": "sensor.nord_skole_emil"}]},
+        )
+        hass = FakeHass()
+        coord = self.coordinator_mod.AulaSmartCoordinator(hass, entry, object())
+        coord.data = {
+            "today": "2026-12-01",
+            "children": [{"name": "Emil", "showTomorrow": True, "flipReason": "evening"}],
+            "actions": [
+                {"id": "a1", "child": "Emil", "date": "2026-12-02", "type": "husk", "stream": "kid_packing", "title": "Husk idrætstøj"},
+                {"id": "p1", "child": "Emil", "deadline": "2026-12-03", "type": "betaling", "stream": "parent_task", "title": "Betal 50 kr."},
+            ],
+            "husk": [
+                {"id": "a1", "child": "Emil", "date": "2026-12-02", "type": "husk", "stream": "kid_packing", "title": "Husk idrætstøj"},
+            ],
+            "parentTasks": [
+                {"id": "p1", "child": "Emil", "deadline": "2026-12-03", "type": "betaling", "stream": "parent_task", "title": "Betal 50 kr."},
+            ],
+            "postSummaries": [],
+        }
+        hass.data = {self.const.DOMAIN: {entry.entry_id: coord}}
+
+        fam = self.sensor_mod.AulaFamilyHuskSensor(coord, entry)
+        child_s = self.sensor_mod.AulaChildHuskSensor(coord, entry, "Emil")
+        parent_s = self.sensor_mod.AulaParentTasksSensor(coord, entry)
+        child_todo = self.todo_mod.AulaChildPackingTodo(coord, entry, "Emil")
+        parent_todo = self.todo_mod.AulaParentTasksTodo(coord, entry)
+        cal = self.cal_mod.AulaSmartCalendar(coord, entry)
+        bs = self.bs_mod.AulaSchoolBagReadyBinarySensor(coord, entry)
+
+        self.assertEqual(fam.native_value, 1)
+        self.assertEqual(child_s.native_value, 1)
+        self.assertEqual(parent_s.native_value, 1)
+        self.assertEqual(len(child_todo.todo_items), 1)
+        self.assertEqual(len(parent_todo.todo_items), 1)
+        self.assertEqual(len(cal._build_events()), 2)
+        self.assertFalse(bs.is_on)
+
+        conn = self._make_fake_conn()
+        asyncio.run(self.ws_mod.ws_dismiss_action(hass, conn, {"id": 1, "type": "aula_smart/dismiss_action", "action_id": "a1", "dismissed": True}))
+        self.assertEqual(conn.results[1], {"ok": True, "dismissed_count": 1})
+        self.assertEqual(fam.native_value, 0)
+        self.assertEqual(child_s.native_value, 0)
+        self.assertEqual(len(child_todo.todo_items), 0)
+        self.assertEqual(len(cal._build_events()), 1)
+        self.assertTrue(bs.is_on)  # dismissed item no longer blocks bag readiness
+
+        asyncio.run(self.ws_mod.ws_dismiss_action(hass, conn, {"id": 2, "type": "aula_smart/dismiss_action", "action_id": "p1", "dismissed": True}))
+        self.assertEqual(parent_s.native_value, 0)
+        self.assertEqual(len(parent_todo.todo_items), 0)
+        self.assertEqual(len(cal._build_events()), 0)
+
+        # Rich data returns dismissed_items for 1-click Restore
+        asyncio.run(self.ws_mod.ws_get_rich_data(hass, conn, {"id": 3, "type": "aula_smart/get_rich_data"}))
+        self.assertEqual({i["id"] for i in conn.results[3]["dismissed_items"]}, {"a1", "p1"})
+
+        # Restore a1 -> reappears everywhere immediately
+        asyncio.run(self.ws_mod.ws_dismiss_action(hass, conn, {"id": 4, "type": "aula_smart/dismiss_action", "action_id": "a1", "dismissed": False}))
+        self.assertEqual(conn.results[4], {"ok": True, "dismissed_count": 1})
+        self.assertEqual(fam.native_value, 1)
+        self.assertEqual(child_s.native_value, 1)
+        self.assertEqual(len(child_todo.todo_items), 1)
+        self.assertEqual(len(cal._build_events()), 1)
+        self.assertFalse(bs.is_on)
+
+    def test_parse_upload_size_guard_engine_delegation_and_save_draft(self) -> None:
+        import base64
+        from homeassistant.config_entries import ConfigEntry
+
+        class FakeState:
+            def __init__(self, entity_id: str, state: str, attributes: dict):
+                self.entity_id = entity_id
+                self.state = state
+                self.attributes = attributes
+
+        class FakeStates:
+            def get(self, eid):
+                if eid == "sensor.skovbo_alma":
+                    return FakeState(eid, "Kommet/Til stede", {
+                        "sleepIntervals": [{"startTime": "2026-12-01T12:15:00+01:00", "endTime": "2026-12-01T13:45:00+01:00"}]
+                    })
+                return None
+
+            def async_all(self, _d=None):
+                return []
+
+        class FakeServices:
+            def has_service(self, _d, _s):
+                return False
+
+        class FakeHass:
+            states = FakeStates()
+            services = FakeServices()
+            data = {}
+            _ws_commands = []
+
+        class FakeClient:
+            def __init__(self):
+                self.parse_calls = []
+
+            async def async_health(self):
+                return self.engine_health
+
+            async def async_reconcile(self, _payload):
+                return {
+                    "ok": True, "today": "2026-12-01", "parserVersion": "1.0.0",
+                    "children": [{"name": "Alma", "showTomorrow": False, "flipReason": "today"}],
+                    "actions": [], "husk": [], "parentTasks": [], "postSummaries": [],
+                }
+
+            async def async_parse_document(self, **kwargs):
+                self.parse_calls.append(kwargs)
+                return {
+                    "ok": True,
+                    "extraction": {"method": "ocr", "ocrUsed": True, "pagesProcessed": 1, "textLength": 42},
+                    "actions": [
+                        {
+                            "id": "ocr_1", "child": kwargs.get("child") or "Alma", "date": "2026-12-04",
+                            "type": "tur", "stream": "kid_packing", "completionKind": "pakket",
+                            "title": "Husk nissehue til juletur", "quote": "Fredag 4/12: husk nissehue",
+                        }
+                    ],
+                }
+
+        client = FakeClient()
+        client.engine_health = self.engine_mod.EngineHealth(
+            ok=True, engine="aula-local-engine", version="0.1.0", parser_version="1.0.0",
+            ocr_enabled=True, ocr_available=True, onnx_enabled=False, onnx_available=False,
+            onnx_ready=False, onnx_model_id=None,
+        )
+        entry = ConfigEntry(
+            entry_id="e_draft",
+            data={"children": [{"name": "Alma", "sensor_entity_id": "sensor.skovbo_alma", "institution_type": "nursery"}]},
+        )
+        hass = FakeHass()
+        coord = self.coordinator_mod.AulaSmartCoordinator(hass, entry, client)
+        hass.data = {self.const.DOMAIN: {entry.entry_id: coord}}
+        conn = self._make_fake_conn()
+
+        # 1) Reject > 10 MB base64 cleanly without calling engine
+        huge_b64 = "A" * (self.ws_mod.MAX_UPLOAD_BASE64_BYTES + 4)
+        asyncio.run(self.ws_mod.ws_parse_upload(hass, conn, {
+            "id": 10, "type": "aula_smart/parse_upload", "filename": "huge.pdf",
+            "mime_type": "application/pdf", "content_base64": huge_b64,
+        }))
+        self.assertEqual(conn.errors[10][0], "payload_too_large")
+        self.assertEqual(len(client.parse_calls), 0)
+
+        # 2) Valid upload with data URL prefix delegates to engine WITHOUT saving
+        sample_b64 = "data:image/jpeg;base64," + base64.b64encode(b"fake-jpeg-bytes").decode("ascii")
+        asyncio.run(self.ws_mod.ws_parse_upload(hass, conn, {
+            "id": 11, "type": "aula_smart/parse_upload", "filename": "seddel.jpg",
+            "mime_type": "image/jpeg", "content_base64": sample_b64, "child": "Alma", "title": "Juletur",
+        }))
+        self.assertTrue(conn.results[11]["ok"])
+        self.assertEqual(len(conn.results[11]["draft_actions"]), 1)
+        self.assertEqual(conn.results[11]["draft_actions"][0]["title"], "Husk nissehue til juletur")
+        self.assertEqual(len(coord.manual_actions), 0)  # NOT saved yet!
+
+        # 3) save_draft persists items, triggers refresh, and exposes sleep_today + draft across entities
+        asyncio.run(self.ws_mod.ws_save_draft(hass, conn, {
+            "id": 12, "type": "aula_smart/save_draft", "title": "Juletur", "child": "Alma", "is_ocr": True,
+            "items": [
+                {"title": "Husk nissehue", "date": "2026-12-04", "type": "tur"},
+                {"title": "Betal 40 kr. til juleklip", "deadline": "2026-12-03", "type": "betaling", "amount_dkk": 40},
+            ],
+        }))
+        self.assertEqual(conn.results[12], {"ok": True, "saved_count": 2})
+        self.assertEqual(len(coord.manual_actions), 2)
+        self.assertEqual(len(coord._store._data["manual_actions"]), 2)
+        self.assertEqual(coord.data["children_status"][0]["sleep_today"], "12:15–13:45 (1t 30m)")
+
+        fam = self.sensor_mod.AulaFamilyHuskSensor(coord, entry)
+        parent_s = self.sensor_mod.AulaParentTasksSensor(coord, entry)
+        cal = self.cal_mod.AulaSmartCalendar(coord, entry)
+        self.assertEqual(fam.native_value, 1)
+        self.assertEqual(parent_s.native_value, 1)
+        self.assertEqual(len(cal._build_events()), 2)
+
+        # 4) WS command registration is idempotent and registers all 4 commands
+        self.ws_mod.async_register_websocket_commands(hass)
+        self.ws_mod.async_register_websocket_commands(hass)
+        self.assertEqual(len(hass._ws_commands), 4)
+
+
+class TestLiveEngineClientEndToEnd(unittest.TestCase):
+    def test_python_client_talks_live_to_aula_local_engine(self) -> None:
+        if not ENGINE_ENTRY.is_file():
+            self.skipTest("Built aula-local-engine dist/server.js not found")
+
+        client_mod = _load_submodule("engine_client")
+        port = _free_port()
+        env = {
+            "PATH": "/usr/local/bin:/usr/bin:/bin",
+            "HOST": "127.0.0.1",
+            "PORT": str(port),
+            "ENABLE_OCR": "false",
+            "ENABLE_ONNX_GATE": "false",
+            "LOG_LEVEL": "error",
+        }
+        proc = subprocess.Popen(
+            ["node", str(ENGINE_ENTRY)],
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+        try:
+            async def _run():
+                async with aiohttp.ClientSession() as session:
+                    client = client_mod.AulaLocalEngineClient(
+                        session, f"http://127.0.0.1:{port}"
+                    )
+                    # Wait briefly for Node listener
+                    health = None
+                    for _ in range(30):
+                        try:
+                            health = await client.async_health()
+                            break
+                        except client_mod.EngineConnectionError:
+                            await asyncio.sleep(0.1)
+                    assert health is not None and health.ok
+                    res = await client.async_reconcile(
+                        {
+                            "today": "2026-12-01",
+                            "isEveningWindow": True,
+                            "children": [
+                                {
+                                    "name": "Emil",
+                                    "weekPlans": [
+                                        {
+                                            "weekKey": "denne_uge",
+                                            "isoWeek": "2026-W49",
+                                            "html": "<h3>Onsdag 2/12</h3><p>Husk madpakke og varmt tøj til skovtur.</p>",
+                                        }
+                                    ],
+                                    "timetableLessons": [
+                                        {"date": "2026-12-03", "subject": "Idræt"}
+                                    ],
+                                }
+                            ],
+                        }
+                    )
+                    return health, res
+
+            health, res = asyncio.run(_run())
+            self.assertTrue(health.ok)
+            self.assertTrue(res["ok"])
+            self.assertGreaterEqual(len(res["husk"]), 2)
+        finally:
+            proc.terminate()
+            proc.wait(timeout=5)
+
+
+class TestHacsAndBrandsCompliance(unittest.TestCase):
+    """Compliance tests for HACS, Hassfest, and HA Brands packaging."""
+
+    def test_brand_assets_packaged_in_custom_components_and_match_root(self) -> None:
+        root_brand = REPO_ROOT / "brand"
+        comp_brand = COMP_DIR / "brand"
+        for name in ("icon.png", "icon@2x.png", "logo.png", "logo@2x.png"):
+            self.assertTrue((comp_brand / name).is_file(), f"Missing {comp_brand / name}")
+            self.assertEqual(
+                (root_brand / name).read_bytes(),
+                (comp_brand / name).read_bytes(),
+                f"Brand asset mismatch for {name}",
+            )
+
+    def test_no_blocking_zoneinfo_www_writes_or_non_admin_parse_media(self) -> None:
+        init_src = (COMP_DIR / "__init__.py").read_text(encoding="utf-8")
+        self.assertIn("async_register_admin_service", init_src)
+        self.assertIn("async_add_executor_job(card_path.is_file)", init_src)
+        self.assertIn("_read_allowed_media_file", init_src)
+        for py_file in sorted(COMP_DIR.glob("*.py")):
+            src = py_file.read_text(encoding="utf-8")
+            self.assertNotIn("ZoneInfo", src, f"Blocking ZoneInfo in {py_file.name}")
+            self.assertNotIn("zoneinfo", src, f"Blocking zoneinfo in {py_file.name}")
+            self.assertNotIn("/config/www", src, f"Must not write to /config/www in {py_file.name}")
+            self.assertNotIn("import random", src, f"Use secrets instead of random in {py_file.name}")
+
+    def test_no_private_lan_ips_in_public_repo(self) -> None:
+        for path in [REPO_ROOT / "README.md", *sorted(COMP_DIR.glob("*.py"))]:
+            text = path.read_text(encoding="utf-8").lower()
+            self.assertNotIn("192." + "168.", text, f"Unexpected LAN IP in {path.name}")
+
+    def test_posts_sensor_exposes_posts_enabled_flag(self) -> None:
+        from types import SimpleNamespace
+        from custom_components.aula_smart.const import CONF_ENABLE_POSTS
+        from custom_components.aula_smart.sensor import AulaPostsSummarySensor
+
+        entry_off = SimpleNamespace(entry_id="test_off", data={}, options={})
+        coord_off = SimpleNamespace(
+            data={"postSummaries": [], "updated": "2026-12-12T12:00:00Z"},
+            _opt=lambda key, default=None: entry_off.options.get(key, entry_off.data.get(key, default)),
+        )
+        sensor_off = AulaPostsSummarySensor(coord_off, entry_off)
+        self.assertFalse(sensor_off.extra_state_attributes["posts_enabled"])
+
+        entry_on = SimpleNamespace(entry_id="test_on", data={}, options={CONF_ENABLE_POSTS: True})
+        coord_on = SimpleNamespace(
+            data={"postSummaries": [], "updated": "2026-12-12T12:00:00Z"},
+            _opt=lambda key, default=None: entry_on.options.get(key, entry_on.data.get(key, default)),
+        )
+        sensor_on = AulaPostsSummarySensor(coord_on, entry_on)
+        self.assertTrue(sensor_on.extra_state_attributes["posts_enabled"])
+
+
+class TestOutageResilienceAndDIYEntities(unittest.TestCase):
+    """Regression tests for Aula outage fail-safe and DIY standard entities."""
+
+    def test_unavailable_school_sensor_never_downgrades_to_kindergarten(self) -> None:
+        from types import SimpleNamespace
+        from custom_components.aula_smart import aula_collector as ac
+        from custom_components.aula_smart.const import (
+            CONF_CHILD_CALENDAR, CONF_CHILD_INSTITUTION_TYPE, CONF_CHILD_NAME, CONF_CHILD_SENSOR,
+        )
+
+        class FakeStates:
+            def __init__(self, mapping):
+                self._m = mapping
+            def get(self, eid):
+                return self._m.get(eid)
+
+        class FakeServices:
+            def has_service(self, *_args):
+                return False
+
+        hass = SimpleNamespace(
+            states=FakeStates({
+                "sensor.skole_emil": SimpleNamespace(state="unavailable", attributes={"restored": True}),
+                "sensor.skole_freja": SimpleNamespace(state="unknown", attributes={}),
+            }),
+            services=FakeServices(),
+            data={},
+        )
+        cfg = [
+            {
+                CONF_CHILD_NAME: "Emil",
+                CONF_CHILD_SENSOR: "sensor.skole_emil",
+                CONF_CHILD_CALENDAR: "calendar.skoleskema_emil",
+                CONF_CHILD_INSTITUTION_TYPE: "school",
+            },
+            {
+                CONF_CHILD_NAME: "Freja",
+                CONF_CHILD_SENSOR: "sensor.skole_freja",
+                CONF_CHILD_CALENDAR: "",
+                CONF_CHILD_INSTITUTION_TYPE: "school",
+            },
+        ]
+        statuses = ac.collect_children_status(hass, cfg)
+        self.assertEqual([s["institution_type"] for s in statuses], ["school", "school"])
+
+        payload, snap = asyncio.run(
+            ac.async_collect_reconcile_and_snapshot(
+                hass,
+                children_cfg=cfg,
+                enabled_gear_rules=["idraet"],
+                evening_flip_hour=16,
+                enable_posts_messages=False,
+                use_onnx_gate=False,
+                notes=[],
+            )
+        )
+        self.assertTrue(snap["all_children_unavailable"])
+        self.assertTrue(snap["any_child_unavailable"])
+        self.assertEqual([c["institutionType"] for c in payload["children"]], ["school", "school"])
+
+    def test_coordinator_preserves_last_good_when_aula_unavailable_even_with_posts(self) -> None:
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock, patch
+        from custom_components.aula_smart import coordinator as coord_mod
+        from custom_components.aula_smart.const import CONF_CHILDREN, CONF_CHILD_NAME, CONF_CHILD_SENSOR
+
+        entry = SimpleNamespace(
+            entry_id="test_outage",
+            data={CONF_CHILDREN: [{CONF_CHILD_NAME: "Emil", CONF_CHILD_SENSOR: "sensor.skole_emil"}]},
+            options={},
+        )
+        client = SimpleNamespace(
+            base_url="http://127.0.0.1:8787",
+            async_health=AsyncMock(),
+            async_reconcile=AsyncMock(),
+        )
+        hass = SimpleNamespace(states=SimpleNamespace(get=lambda _: None), data={})
+        coord = coord_mod.AulaSmartCoordinator(hass, entry, client)
+        coord._last_good = {
+            "today": "2026-12-13",
+            "activeDay": "2026-12-14",
+            "activeDayLabel": "Mandag 14/12",
+            "actions": [{"id": "a1", "child": "Emil", "date": "2026-12-14", "title": "Idrætstøj", "stream": "kid_packing"}],
+            "husk": [{"id": "a1", "child": "Emil", "date": "2026-12-14", "title": "Idrætstøj", "stream": "kid_packing"}],
+            "parentTasks": [],
+            "children": [{"name": "Emil", "showTomorrow": False, "activeDay": "2026-12-14"}],
+            "updated": "2026-12-12T23:00:00+01:00",
+        }
+        coord._last_snapshot = {
+            "children_status": [{"name": "Emil", "institution_type": "school", "presence_state": "Gået"}],
+            "today_lessons": {},
+            "tomorrow_lessons": {"Emil": [{"subject": "Idræt", "start": "08:00", "end": "09:30"}]},
+            "next_school_day_lessons": {"Emil": [{"subject": "Idræt", "start": "08:00", "end": "09:30"}]},
+            "lessons_by_date": {"2026-12-14": {"Emil": [{"subject": "Idræt", "start": "08:00", "end": "09:30"}]}},
+        }
+
+        outage_payload = {
+            "today": "2026-12-13",
+            "children": [{"name": "Emil", "institutionType": "school", "weekPlans": [], "timetableLessons": []}],
+            "posts": [{"id": "p1", "title": "Gammelt opslag", "html": "Info"}],
+            "messages": [],
+            "notes": [],
+        }
+        outage_snap = {
+            "children_status": [{"name": "Emil", "institution_type": "school", "presence_state": None}],
+            "today_lessons": {},
+            "tomorrow_lessons": {},
+            "next_school_day_lessons": {},
+            "lessons_by_date": {},
+            "all_children_unavailable": True,
+            "any_child_unavailable": True,
+        }
+        with patch.object(coord_mod, "async_collect_reconcile_and_snapshot", AsyncMock(return_value=(outage_payload, outage_snap))):
+            res = asyncio.run(coord._async_update_data())
+
+        client.async_reconcile.assert_not_awaited()
+        self.assertTrue(res["source_unavailable"])
+        self.assertEqual(len(res["husk"]), 1)
+        self.assertEqual(res["children_status"][0]["institution_type"], "school")
+        self.assertEqual(len(res["tomorrow_lessons"]["Emil"]), 1)
+
+    def test_diy_entities_next_school_day_child_flat_attrs_binary_and_family_todo(self) -> None:
+        from types import SimpleNamespace
+        from custom_components.aula_smart import binary_sensor as bs_mod, sensor as s_mod, todo as todo_mod
+        from custom_components.aula_smart.const import CONF_CHILD_NAME, CONF_CHILDREN
+
+        entry = SimpleNamespace(
+            entry_id="test_diy",
+            data={CONF_CHILDREN: [{CONF_CHILD_NAME: "Emil"}, {CONF_CHILD_NAME: "Freja"}]},
+            options={},
+        )
+        data = {
+            "today": "2026-12-13",
+            "activeDay": "2026-12-14",
+            "activeDayLabel": "Mandag 14/12",
+            "isWeekendRollover": True,
+            "source_unavailable": False,
+            "updated": "2026-12-13T08:00:00+01:00",
+            "husk": [
+                {"id": "h1", "child": "Emil", "date": "2026-12-14", "title": "Idrætstøj", "stream": "kid_packing"},
+                {"id": "h2", "child": "Freja", "date": "2026-12-14", "title": "Besøg i kirke", "stream": "kid_packing"},
+                {"id": "h3", "child": "Emil", "date": "2026-12-17", "title": "Biblioteksbøger", "stream": "kid_packing"},
+            ],
+            "parentTasks": [
+                {"id": "p1", "child": "Emil", "deadline": "2026-12-14", "title": "Udfyld seddel", "stream": "parent_task"},
+            ],
+            "children": [
+                {"name": "Emil", "showTomorrow": False, "activeDay": "2026-12-14", "activeDayLabel": "Mandag 14/12", "isWeekendRollover": True},
+                {"name": "Freja", "showTomorrow": False, "activeDay": "2026-12-14", "activeDayLabel": "Mandag 14/12", "isWeekendRollover": True},
+            ],
+            "children_status": [
+                {"name": "Emil", "institution_type": "school", "presence_state": "SFO", "location": "Hall", "check_in": "07:55", "check_out": None, "picked_up_short": None, "sleep_today": None},
+                {"name": "Freja", "institution_type": "kindergarten", "presence_state": "Til stede", "location": "Stuen", "check_in": "08:05", "check_out": None, "picked_up_short": None, "sleep_today": "12:15–13:30 (1t 15m)"},
+            ],
+            "lessons_by_date": {
+                "2026-12-14": {
+                    "Emil": [
+                        {"subject": "Dansk", "start": "08:00", "end": "09:30"},
+                        {"subject": "Idræt", "start": "10:00", "end": "11:30"},
+                    ],
+                    "Freja": [],
+                }
+            },
+        }
+        coord = SimpleNamespace(
+            data=data,
+            completed_ids={"h1": "2026-12-13"},
+            dismissed_ids={},
+            children_cfg=[{CONF_CHILD_NAME: "Emil"}, {CONF_CHILD_NAME: "Freja"}],
+            client=SimpleNamespace(base_url="http://127.0.0.1:8787"),
+            _opt=lambda _k, d=None: d,
+        )
+
+        # Next school day sensor shows 1 remaining (h2; h1 already completed)
+        next_s = s_mod.AulaNextSchoolDaySensor(coord, entry)
+        self.assertEqual(next_s.native_value, 1)
+        na = next_s.extra_state_attributes
+        self.assertEqual(na["active_day_label"], "Mandag 14/12")
+        self.assertEqual(na["total_count"], 2)
+        self.assertEqual(na["completed_count"], 1)
+        self.assertEqual(na["percent_ready"], 50)
+        self.assertIn("Freja: Besøg i kirke", na["summary"])
+
+        # Child sensor exposes flat status + lessons_summary + active_summary
+        emil_s = s_mod.AulaChildHuskSensor(coord, entry, "Emil")
+        ea = emil_s.extra_state_attributes
+        self.assertEqual(ea["presence_state"], "SFO")
+        self.assertEqual(ea["location"], "Hall")
+        self.assertEqual(ea["lessons_summary"], "08:00–11:30 · Dansk, Idræt")
+        self.assertEqual(ea["remaining_active"], 0)
+        self.assertEqual(ea["active_summary"], "Alt er pakket ✓")
+
+        # Parent tasks sensor exposes next_task + summary
+        pt_s = s_mod.AulaParentTasksSensor(coord, entry)
+        self.assertEqual(pt_s.extra_state_attributes["next_task"], "Emil: Udfyld seddel (2026-12-14)")
+
+        # Per-child binary sensors: Emil is packed (on), Freja still has 1 item (off)
+        emil_bs = bs_mod.AulaChildSchoolBagReadyBinarySensor(coord, entry, "Emil")
+        freja_bs = bs_mod.AulaChildSchoolBagReadyBinarySensor(coord, entry, "Freja")
+        self.assertTrue(emil_bs.is_on)
+        self.assertFalse(freja_bs.is_on)
+        self.assertIn("Besøg i kirke", freja_bs.extra_state_attributes["summary"])
+
+        # Family-wide packing To-Do combines all children
+        fam_todo = todo_mod.AulaFamilyPackingTodo(coord, entry)
+        self.assertEqual(len(fam_todo.todo_items), 3)
+
+        # Engine status reports source_unavailable cleanly when flag is set
+        coord.data["source_unavailable"] = True
+        st_s = s_mod.AulaEngineStatusSensor(coord, entry)
+        self.assertEqual(st_s.native_value, "source_unavailable")
+        self.assertTrue(st_s.extra_state_attributes["source_unavailable"])
+
+
+class TestConfigFlowLifecycleAndEdgeCases(unittest.TestCase):
+    """Comprehensive tests for config_flow, __init__, WS caps, æ/ø/å slugs, outages, Recorder 16KB, and calendar TZ."""
+
+    def setUp(self) -> None:
+        _install_ha_stubs()
+        self.const = _load_submodule("const")
+        self.slug = _load_submodule("slug_helpers")
+        self.engine_mod = _load_submodule("engine_client")
+        self.collector = _load_submodule("aula_collector")
+        self.coord_mod = _load_submodule("coordinator")
+        self.ws_mod = _load_submodule("websocket_api")
+        self.sensor_mod = _load_submodule("sensor")
+        self.cal_mod = _load_submodule("calendar")
+        self.cf_mod = _load_submodule("config_flow")
+        self.init_mod = _load_submodule("__init__")
+
+    def test_config_flow_user_children_reconfigure_and_options(self) -> None:
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock, patch
+        from homeassistant.config_entries import ConfigEntry
+        from homeassistant.data_entry_flow import AbortFlow
+
+        # URL validation matrix
+        self.assertEqual(
+            self.slug.validate_engine_url("HTTP://77E7BD71-AULA-LOCAL-ENGINE:8787/"),
+            "http://77e7bd71-aula-local-engine:8787",
+        )
+        self.assertEqual(
+            self.slug.validate_engine_url("https://aula-local-engine.local:8443/api/"),
+            "https://aula-local-engine.local:8443/api",
+        )
+        for bad in (
+            None,
+            "",
+            "ftp://aula-local-engine:8787",
+            "http://user:pass@aula-local-engine:8787",
+            "http://aula-local-engine:8787?foo=1",
+            "http://aula-local-engine:8787#frag",
+            "http://aula local:8787",
+            "http://aula-local-engine:99999",
+        ):
+            self.assertIsNone(self.slug.validate_engine_url(bad), f"Expected invalid: {bad!r}")
+
+        health_ok = self.engine_mod.EngineHealth(
+            ok=True, engine="aula-local-engine", version="0.6.0", parser_version="0.3.3",
+            ocr_enabled=True, ocr_available=True, onnx_enabled=False, onnx_available=False,
+            onnx_ready=False, onnx_model_id=None,
+        )
+        discovered_kids = [
+            {
+                "name": "Søren",
+                "sensor_entity_id": "sensor.skole_soren",
+                "calendar_entity_id": "calendar.skoleskema_soren",
+                "institution_type": "school",
+            }
+        ]
+        hass = SimpleNamespace(
+            states=SimpleNamespace(async_all=lambda _d=None: [], get=lambda _e: None),
+            data={},
+        )
+
+        # 1) User step: invalid URL, cannot_connect, duplicate unique_id, valid -> children step
+        flow = self.cf_mod.AulaSmartConfigFlow()
+        flow.hass = hass
+        res_bad = asyncio.run(flow.async_step_user({self.const.CONF_ENGINE_URL: "ftp://bad"}))
+        self.assertEqual(res_bad["errors"]["base"], "invalid_url")
+
+        with patch.object(
+            self.cf_mod.AulaLocalEngineClient,
+            "async_health",
+            AsyncMock(side_effect=self.engine_mod.EngineConnectionError("down")),
+        ):
+            res_down = asyncio.run(
+                flow.async_step_user({self.const.CONF_ENGINE_URL: "http://aula-local-engine:8787"})
+            )
+        self.assertEqual(res_down["errors"]["base"], "cannot_connect")
+
+        flow._existing_unique_ids = {"aula_smart_http://aula-local-engine:8787"}
+        with self.assertRaises(AbortFlow) as abort_ctx:
+            asyncio.run(
+                flow.async_step_user({self.const.CONF_ENGINE_URL: "http://aula-local-engine:8787"})
+            )
+        self.assertEqual(abort_ctx.exception.reason, "already_configured")
+        flow._existing_unique_ids.clear()
+
+        with (
+            patch.object(self.cf_mod.AulaLocalEngineClient, "async_health", AsyncMock(return_value=health_ok)),
+            patch.object(self.cf_mod, "discover_aula_children", return_value=discovered_kids),
+        ):
+            res_next = asyncio.run(
+                flow.async_step_user({self.const.CONF_ENGINE_URL: "http://77e7bd71-aula-local-engine:8787"})
+            )
+        self.assertEqual(res_next["step_id"], "children")
+
+        # 2) Children step: empty -> no_children_selected; valid -> create_entry
+        res_empty = asyncio.run(flow.async_step_children({"selected_sensors": []}))
+        self.assertEqual(res_empty["errors"]["base"], "no_children_selected")
+
+        res_created = asyncio.run(
+            flow.async_step_children(
+                {
+                    "selected_sensors": ["sensor.skole_soren"],
+                    self.const.CONF_EVENING_FLIP_HOUR: "17",
+                    self.const.CONF_ENABLE_POSTS: 1,
+                    self.const.CONF_USE_ONNX_GATE: 0,
+                    self.const.CONF_ENABLED_GEAR_RULES: ("idraet", "svoemning"),
+                }
+            )
+        )
+        self.assertEqual(res_created["type"], "create_entry")
+        self.assertEqual(res_created["options"][self.const.CONF_EVENING_FLIP_HOUR], 17)
+        self.assertIs(res_created["options"][self.const.CONF_ENABLE_POSTS], True)
+        self.assertIs(res_created["options"][self.const.CONF_USE_ONNX_GATE], False)
+        self.assertEqual(res_created["options"][self.const.CONF_ENABLED_GEAR_RULES], ["idraet", "svoemning"])
+
+        # 3) Reconfigure step: invalid_url, cannot_connect, duplicate unique_id, success
+        existing_entry = ConfigEntry(
+            entry_id="e_reconf",
+            unique_id="aula_smart_http://77e7bd71-aula-local-engine:8787",
+            data={
+                self.const.CONF_ENGINE_URL: "http://77e7bd71-aula-local-engine:8787",
+                self.const.CONF_CHILDREN: discovered_kids,
+            },
+        )
+        other_entry = ConfigEntry(
+            entry_id="e_other",
+            unique_id="aula_smart_http://other-host:8787",
+            data={self.const.CONF_ENGINE_URL: "http://other-host:8787"},
+        )
+        reconf_flow = self.cf_mod.AulaSmartConfigFlow()
+        reconf_flow.hass = hass
+        reconf_flow._reconfigure_entry = existing_entry
+        reconf_flow._current_entries = [existing_entry, other_entry]
+
+        with patch.object(self.cf_mod, "discover_aula_children", return_value=discovered_kids):
+            r_inv = asyncio.run(
+                reconf_flow.async_step_reconfigure(
+                    {self.const.CONF_ENGINE_URL: "bad://url", "selected_sensors": ["sensor.skole_soren"]}
+                )
+            )
+            self.assertEqual(r_inv["errors"]["base"], "invalid_url")
+
+            r_dup = asyncio.run(
+                reconf_flow.async_step_reconfigure(
+                    {self.const.CONF_ENGINE_URL: "http://other-host:8787", "selected_sensors": ["sensor.skole_soren"]}
+                )
+            )
+            self.assertEqual(r_dup["reason"], "already_configured")
+
+            with patch.object(
+                self.cf_mod.AulaLocalEngineClient,
+                "async_health",
+                AsyncMock(side_effect=self.engine_mod.EngineConnectionError("down")),
+            ):
+                r_down = asyncio.run(
+                    reconf_flow.async_step_reconfigure(
+                        {self.const.CONF_ENGINE_URL: "http://aula-local-engine:8787", "selected_sensors": ["sensor.skole_soren"]}
+                    )
+                )
+            self.assertEqual(r_down["errors"]["base"], "cannot_connect")
+
+            with patch.object(self.cf_mod.AulaLocalEngineClient, "async_health", AsyncMock(return_value=health_ok)):
+                r_ok = asyncio.run(
+                    reconf_flow.async_step_reconfigure(
+                        {self.const.CONF_ENGINE_URL: "http://aula-local-engine:8787", "selected_sensors": ["sensor.skole_soren"]}
+                    )
+                )
+            self.assertEqual(r_ok["reason"], "reconfigure_successful")
+            self.assertEqual(existing_entry.data[self.const.CONF_ENGINE_URL], "http://aula-local-engine:8787")
+            self.assertEqual(existing_entry.data[self.const.CONF_CHILDREN][0]["calendar_entity_id"], "calendar.skoleskema_soren")
+
+        # 4) Options flow casting
+        opt_flow = self.cf_mod.AulaSmartConfigFlow.async_get_options_flow(existing_entry)
+        opt_form = asyncio.run(opt_flow.async_step_init())
+        self.assertEqual(opt_form["step_id"], "init")
+        opt_res = asyncio.run(
+            opt_flow.async_step_init(
+                {
+                    self.const.CONF_EVENING_FLIP_HOUR: "18",
+                    self.const.CONF_SCAN_INTERVAL: "20",
+                    self.const.CONF_ENABLE_POSTS: 1,
+                    self.const.CONF_USE_ONNX_GATE: 0,
+                    self.const.CONF_ENABLED_GEAR_RULES: ("bibliotek",),
+                }
+            )
+        )
+        self.assertEqual(opt_res["type"], "create_entry")
+        self.assertEqual(opt_res["data"][self.const.CONF_EVENING_FLIP_HOUR], 18)
+        self.assertEqual(opt_res["data"][self.const.CONF_SCAN_INTERVAL], 20)
+        self.assertIs(opt_res["data"][self.const.CONF_ENABLE_POSTS], True)
+        self.assertEqual(opt_res["data"][self.const.CONF_ENABLED_GEAR_RULES], ["bibliotek"])
+
+    def test_init_lifecycle_last_entry_cleanup_and_parse_media_10mb_cap(self) -> None:
+        import tempfile
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock, patch
+        from homeassistant.config_entries import ConfigEntry
+        from homeassistant.exceptions import HomeAssistantError
+
+        order: list[str] = []
+
+        class FakeServices:
+            def __init__(self):
+                self._regs: dict[tuple[str, str], dict] = {}
+
+            def has_service(self, domain, service):
+                return (domain, service) in self._regs
+
+            def async_register(self, domain, service, handler, schema=None, supports_response=None, admin_only=False):
+                self._regs[(domain, service)] = {"handler": handler, "admin_only": admin_only}
+
+            def async_remove(self, domain, service):
+                self._regs.pop((domain, service), None)
+
+        class FakeConfigEntries:
+            async def async_forward_entry_setups(self, _entry, _platforms):
+                order.append("forward_setups")
+
+            async def async_unload_platforms(self, _entry, _platforms):
+                order.append("unload_platforms")
+                return True
+
+            async def async_reload(self, _entry_id):
+                return True
+
+        class FakeHttp:
+            async def async_register_static_paths(self, _configs):
+                return None
+
+        async def _exec(fn, *args):
+            return fn(*args)
+
+        hass = SimpleNamespace(
+            data={self.const.INST_PROFILE_IDS_KEY: {"p": [1]}},
+            services=FakeServices(),
+            config_entries=FakeConfigEntries(),
+            http=FakeHttp(),
+            states=SimpleNamespace(get=lambda _e: None, async_all=lambda _d=None: []),
+            async_add_executor_job=_exec,
+            config=SimpleNamespace(is_allowed_path=lambda p: True),
+            _ws_commands=[],
+        )
+
+        e1 = ConfigEntry("e1", data={self.const.CONF_ENGINE_URL: "http://127.0.0.1:8787", self.const.CONF_CHILDREN: []})
+        e2 = ConfigEntry("e2", data={self.const.CONF_ENGINE_URL: "http://127.0.0.1:8788", self.const.CONF_CHILDREN: []})
+
+        orig_setup_listeners = self.coord_mod.AulaSmartCoordinator.setup_listeners
+
+        def _track_listeners(coord_self):
+            order.append("setup_listeners")
+            return orig_setup_listeners(coord_self)
+
+        with (
+            patch.object(self.coord_mod.AulaSmartCoordinator, "async_load_storage", AsyncMock()),
+            patch.object(self.coord_mod.AulaSmartCoordinator, "async_config_entry_first_refresh", AsyncMock()),
+            patch.object(self.coord_mod.AulaSmartCoordinator, "setup_listeners", _track_listeners),
+        ):
+            self.assertTrue(asyncio.run(self.init_mod.async_setup_entry(hass, e1)))
+            self.assertTrue(asyncio.run(self.init_mod.async_setup_entry(hass, e2)))
+
+        # Listeners must be attached AFTER async_forward_entry_setups
+        self.assertEqual(order[:2], ["forward_setups", "setup_listeners"])
+        self.assertTrue(hass.services.has_service(self.const.DOMAIN, "refresh"))
+        self.assertTrue(hass.services.has_service(self.const.DOMAIN, "parse_text"))
+        self.assertTrue(hass.services.has_service(self.const.DOMAIN, "parse_media"))
+        self.assertTrue(hass.services._regs[(self.const.DOMAIN, "parse_media")]["admin_only"])
+
+        # Unload e1 -> e2 still exists, so services & cache remain
+        self.assertTrue(asyncio.run(self.init_mod.async_unload_entry(hass, e1)))
+        self.assertTrue(hass.services.has_service(self.const.DOMAIN, "refresh"))
+        self.assertIn(self.const.INST_PROFILE_IDS_KEY, hass.data)
+
+        # Unload last entry e2 -> services & INST_PROFILE_IDS_KEY are removed
+        self.assertTrue(asyncio.run(self.init_mod.async_unload_entry(hass, e2)))
+        self.assertFalse(hass.services.has_service(self.const.DOMAIN, "refresh"))
+        self.assertFalse(hass.services.has_service(self.const.DOMAIN, "parse_text"))
+        self.assertFalse(hass.services.has_service(self.const.DOMAIN, "parse_media"))
+        self.assertNotIn(self.const.INST_PROFILE_IDS_KEY, hass.data)
+
+        # parse_media / _read_allowed_media_file 10 MB cap + allowlist + missing file
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            ok_pdf = tmp / "seddel.pdf"
+            ok_pdf.write_bytes(b"%PDF-1.4 sample")
+
+            big_file = tmp / "huge.bin"
+            with big_file.open("wb") as fh:
+                fh.truncate(self.const.MAX_MEDIA_FILE_BYTES + 1)
+
+            allowed_hass = SimpleNamespace(
+                config=SimpleNamespace(is_allowed_path=lambda p: str(Path(p).resolve()).startswith(str(tmp.resolve())))
+            )
+            name, stem, mime, data_bytes = self.init_mod._read_allowed_media_file(allowed_hass, str(ok_pdf))
+            self.assertEqual((name, stem, mime, data_bytes), ("seddel.pdf", "seddel", "application/pdf", b"%PDF-1.4 sample"))
+
+            with self.assertRaises(HomeAssistantError):
+                self.init_mod._read_allowed_media_file(allowed_hass, str(big_file))
+            with self.assertRaises(HomeAssistantError):
+                self.init_mod._read_allowed_media_file(allowed_hass, str(tmp / "missing.pdf"))
+
+            denied_hass = SimpleNamespace(config=SimpleNamespace(is_allowed_path=lambda _p: False))
+            with self.assertRaises(HomeAssistantError):
+                self.init_mod._read_allowed_media_file(denied_hass, str(ok_pdf))
+
+    def test_websocket_error_branches_and_storage_draft_caps(self) -> None:
+        import base64
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock
+        from homeassistant.config_entries import ConfigEntry
+
+        class FakeConn:
+            def __init__(self):
+                self.results = {}
+                self.errors = {}
+
+            def send_result(self, mid, payload=None):
+                self.results[mid] = payload
+
+            def send_error(self, mid, code, message):
+                self.errors[mid] = (code, message)
+
+        conn = FakeConn()
+        empty_hass = SimpleNamespace(data={})
+        asyncio.run(self.ws_mod.ws_get_rich_data(empty_hass, conn, {"id": 1, "type": "aula_smart/get_rich_data"}))
+        asyncio.run(self.ws_mod.ws_parse_upload(empty_hass, conn, {"id": 2, "type": "aula_smart/parse_upload", "filename": "a.pdf", "mime_type": "application/pdf", "content_base64": "QQ=="}))
+        asyncio.run(self.ws_mod.ws_save_draft(empty_hass, conn, {"id": 3, "type": "aula_smart/save_draft", "items": []}))
+        asyncio.run(self.ws_mod.ws_dismiss_action(empty_hass, conn, {"id": 4, "type": "aula_smart/dismiss_action", "action_id": "x", "dismissed": True}))
+        for mid in (1, 2, 3, 4):
+            self.assertEqual(conn.errors[mid][0], "not_configured")
+
+        entry = ConfigEntry("e_ws", data={"children": []})
+        client = SimpleNamespace(
+            async_parse_document=AsyncMock(side_effect=self.engine_mod.EngineConnectionError("boom")),
+        )
+        hass = SimpleNamespace(
+            states=SimpleNamespace(get=lambda _e: None, async_all=lambda _d=None: []),
+            data={},
+        )
+        coord = self.coord_mod.AulaSmartCoordinator(hass, entry, client)
+        coord.async_force_refresh = AsyncMock()
+        hass.data = {self.const.DOMAIN: {entry.entry_id: coord}}
+
+        # parse_upload error branches: invalid_base64, empty_file, engine_error
+        asyncio.run(self.ws_mod.ws_parse_upload(hass, conn, {"id": 5, "type": "aula_smart/parse_upload", "filename": "a.pdf", "mime_type": "application/pdf", "content_base64": "!!!not-base64!!!"}))
+        self.assertEqual(conn.errors[5][0], "invalid_base64")
+
+        asyncio.run(self.ws_mod.ws_parse_upload(hass, conn, {"id": 6, "type": "aula_smart/parse_upload", "filename": "a.pdf", "mime_type": "application/pdf", "content_base64": ""}))
+        self.assertEqual(conn.errors[6][0], "empty_file")
+
+        asyncio.run(self.ws_mod.ws_parse_upload(hass, conn, {"id": 7, "type": "aula_smart/parse_upload", "filename": "a.pdf", "mime_type": "application/pdf", "content_base64": base64.b64encode(b"ok").decode("ascii")}))
+        self.assertEqual(conn.errors[7][0], "engine_error")
+
+        # save_draft caps: > MAX_DRAFT_ITEMS -> too_many_items; long fields truncated; bool/garbage amount rejected
+        too_many = [{"title": f"Item {i}"} for i in range(self.const.MAX_DRAFT_ITEMS + 1)]
+        asyncio.run(self.ws_mod.ws_save_draft(hass, conn, {"id": 8, "type": "aula_smart/save_draft", "items": too_many}))
+        self.assertEqual(conn.errors[8][0], "too_many_items")
+
+        asyncio.run(
+            self.ws_mod.ws_save_draft(
+                hass,
+                conn,
+                {
+                    "id": 9,
+                    "type": "aula_smart/save_draft",
+                    "title": "X" * 300,
+                    "child": "Y" * 200,
+                    "items": [
+                        {
+                            "title": "T" * 300,
+                            "quote": "Q" * 400,
+                            "time_place": "P" * 300,
+                            "rsvp_phone": "1" * 100,
+                            "mobilepay_box": "M" * 100,
+                            "sms_rsvp_href": "sms:" + "2" * 300,
+                            "amount_dkk": True,  # bool must be rejected
+                        },
+                        {
+                            "title": "Valid amount",
+                            "amount_dkk": "not-a-number",  # garbage must be rejected
+                        },
+                    ],
+                },
+            )
+        )
+        self.assertEqual(conn.results[9], {"ok": True, "saved_count": 2})
+        first = coord.manual_actions[0]
+        self.assertLessEqual(len(first["title"]), 140)
+        self.assertLessEqual(len(first["quote"]), 200)
+        self.assertLessEqual(len(first["timePlace"]), 120)
+        self.assertLessEqual(len(first["rsvpPhone"]), 40)
+        self.assertLessEqual(len(first["mobilePayBox"]), 40)
+        self.assertLessEqual(len(first["smsRsvpHref"]), 200)
+        self.assertIsNone(first["amountDkk"])
+        self.assertIsNone(coord.manual_actions[1]["amountDkk"])
+
+        # dismiss_action error branches & MAX_DISMISSED_IDS cap
+        asyncio.run(self.ws_mod.ws_dismiss_action(hass, conn, {"id": 10, "type": "aula_smart/dismiss_action", "action_id": "   ", "dismissed": True}))
+        self.assertEqual(conn.errors[10][0], "invalid_action_id")
+        asyncio.run(self.ws_mod.ws_dismiss_action(hass, conn, {"id": 11, "type": "aula_smart/dismiss_action", "action_id": "a" * (self.const.MAX_ACTION_ID_LENGTH + 1), "dismissed": True}))
+        self.assertEqual(conn.errors[11][0], "invalid_action_id")
+
+        for idx in range(self.const.MAX_DISMISSED_IDS + 15):
+            coord._dismissed_ids[f"id_{idx}"] = "2026-12-01"
+        asyncio.run(coord.async_set_dismissed("id_final", True))
+        self.assertLessEqual(len(coord.dismissed_ids), self.const.MAX_DISMISSED_IDS)
+        self.assertIn("id_final", coord.dismissed_ids)
+
+    def test_danish_child_slugging_and_boundary_matching(self) -> None:
+        self.assertEqual(self.slug.slugify_child("Søren"), "soren")
+        self.assertEqual(self.slug.slugify_child("Åse"), "ase")
+        self.assertEqual(self.slug.slugify_child("Lærke"), "laerke")
+        self.assertIn("soeren", self.slug.child_slug_variants("Søren"))
+        self.assertIn("aase", self.slug.child_slug_variants("Åse"))
+
+        configured = ["Søren", "Åse", "Lærke", "Bo", "Bodil", "Ida", "Frida"]
+        self.assertEqual(self.slug.match_configured_child("soren", configured), "Søren")
+        self.assertEqual(self.slug.match_configured_child("soeren", configured), "Søren")
+        self.assertEqual(self.slug.match_configured_child("ase", configured), "Åse")
+        self.assertEqual(self.slug.match_configured_child("aase", configured), "Åse")
+        self.assertEqual(self.slug.match_configured_child("laerke", configured), "Lærke")
+        self.assertEqual(self.slug.match_configured_child("bo", configured), "Bo")
+        self.assertEqual(self.slug.match_configured_child("bodil", configured), "Bodil")
+        self.assertEqual(self.slug.match_configured_child("skole_bodil", configured), "Bodil")
+        self.assertEqual(self.slug.match_configured_child("skole_bo", configured), "Bo")
+        self.assertEqual(self.slug.match_configured_child("skole_frida", configured), "Frida")
+        self.assertEqual(self.slug.match_configured_child("skole_ida", configured), "Ida")
+
+        calendars = [
+            "calendar.skoleskema_soeren_jensen",
+            "calendar.skoleskema_aase_jensen",
+            "calendar.skoleskema_laerke_jensen",
+            "calendar.skoleskema_bodil",
+            "calendar.skoleskema_bo",
+        ]
+        self.assertEqual(self.slug.match_calendar_for_child("Søren", calendars), "calendar.skoleskema_soeren_jensen")
+        self.assertEqual(self.slug.match_calendar_for_child("Åse", calendars), "calendar.skoleskema_aase_jensen")
+        self.assertEqual(self.slug.match_calendar_for_child("Lærke", calendars), "calendar.skoleskema_laerke_jensen")
+        self.assertEqual(self.slug.match_calendar_for_child("Bo", calendars), "calendar.skoleskema_bo")
+        self.assertEqual(self.slug.match_calendar_for_child("Bodil", calendars), "calendar.skoleskema_bodil")
+
+    def test_partial_outage_force_refresh_empty_ugeplan_and_corrupted_storage_recovery(self) -> None:
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock, patch
+        from homeassistant.config_entries import ConfigEntry
+
+        entry = ConfigEntry(
+            "e_partial",
+            data={
+                self.const.CONF_CHILDREN: [
+                    {"name": "Emil", "sensor_entity_id": "sensor.skole_emil"},
+                    {"name": "Freja", "sensor_entity_id": "sensor.skole_freja"},
+                ]
+            },
+        )
+        health_ok = self.engine_mod.EngineHealth(
+            ok=True, engine="aula-local-engine", version="0.6.0", parser_version="0.3.3",
+            ocr_enabled=True, ocr_available=True, onnx_enabled=False, onnx_available=False,
+            onnx_ready=False, onnx_model_id=None,
+        )
+        client = SimpleNamespace(
+            base_url="http://127.0.0.1:8787",
+            async_health=AsyncMock(return_value=health_ok),
+            async_reconcile=AsyncMock(
+                return_value={
+                    "today": "2026-12-14",
+                    "actions": [{"id": "partial_1", "child": "Emil", "date": "2026-12-14", "title": "Madpakke"}],
+                    "husk": [{"id": "partial_1", "child": "Emil", "date": "2026-12-14", "title": "Madpakke"}],
+                    "parentTasks": [],
+                    "children": [{"name": "Emil", "showTomorrow": False}],
+                }
+            ),
+        )
+        hass = SimpleNamespace(
+            states=SimpleNamespace(get=lambda _e: None, async_all=lambda _d=None: []),
+            data={},
+        )
+        coord = self.coord_mod.AulaSmartCoordinator(hass, entry, client)
+
+        # 1) Corrupted .storage recovery
+        coord._store.async_load = AsyncMock(side_effect=ValueError("corrupt json"))
+        asyncio.run(coord.async_load_storage())
+        self.assertIsNone(coord._last_good)
+        self.assertEqual(coord.completed_ids, {})
+
+        # Seed clean last_good + had_week_plans
+        good_data = {
+            "today": "2026-12-14",
+            "actions": [{"id": "g1", "child": "Emil", "date": "2026-12-14", "title": "Idrætstøj"}],
+            "husk": [{"id": "g1", "child": "Emil", "date": "2026-12-14", "title": "Idrætstøj"}],
+            "parentTasks": [],
+            "children": [{"name": "Emil", "showTomorrow": False}],
+        }
+        good_snap = {
+            "children_status": [
+                {"name": "Emil", "institution_type": "school", "presence_state": "Kommet"},
+                {"name": "Freja", "institution_type": "school", "presence_state": "Kommet"},
+            ],
+            "today_lessons": {},
+            "tomorrow_lessons": {},
+            "next_school_day_lessons": {},
+            "lessons_by_date": {},
+        }
+        coord._last_good = dict(good_data)
+        coord._last_snapshot = dict(good_snap)
+        coord._last_input_hash = "clean_hash"
+        coord._had_week_plans = {"emil": True}
+        coord._store.async_save = AsyncMock()
+
+        # 2) Partial outage during force-refresh runs engine, returns source_unavailable=True,
+        #    and does NOT overwrite _last_good, _last_snapshot, _last_input_hash, or save storage!
+        partial_payload = {
+            "today": "2026-12-14",
+            "children": [
+                {"name": "Emil", "weekPlans": [{"html": "Husk madpakke"}], "timetableLessons": []},
+                {"name": "Freja", "weekPlans": [], "timetableLessons": []},
+            ],
+            "posts": [],
+            "messages": [],
+            "notes": [],
+        }
+        partial_snap = {
+            "children_status": [
+                {"name": "Emil", "institution_type": "school", "presence_state": "Kommet"},
+                {"name": "Freja", "institution_type": "school", "presence_state": None},
+            ],
+            "today_lessons": {},
+            "tomorrow_lessons": {},
+            "next_school_day_lessons": {},
+            "lessons_by_date": {},
+            "all_children_unavailable": False,
+            "any_child_unavailable": True,
+        }
+        with patch.object(
+            self.coord_mod,
+            "async_collect_reconcile_and_snapshot",
+            AsyncMock(return_value=(partial_payload, partial_snap)),
+        ):
+            asyncio.run(coord.async_force_refresh())
+
+        client.async_reconcile.assert_awaited_once()
+        self.assertTrue(coord.data["source_unavailable"])
+        self.assertEqual(coord._last_good["husk"][0]["id"], "g1")
+        self.assertEqual(coord._last_input_hash, "clean_hash")
+        coord._store.async_save.assert_not_awaited()
+
+        # 3) Empty-ugeplan glitch (sensors online, timetable exists, all weekPlans suddenly empty) preserves _last_good
+        client.async_reconcile.reset_mock()
+        glitch_payload = {
+            "today": "2026-12-14",
+            "children": [
+                {"name": "Emil", "weekPlans": [], "timetableLessons": [{"date": "2026-12-14", "subject": "Dansk"}]},
+            ],
+            "posts": [],
+            "messages": [],
+            "notes": [],
+        }
+        glitch_snap = {
+            "children_status": [{"name": "Emil", "institution_type": "school", "presence_state": "Kommet"}],
+            "today_lessons": {},
+            "tomorrow_lessons": {},
+            "next_school_day_lessons": {},
+            "lessons_by_date": {},
+            "all_children_unavailable": False,
+            "any_child_unavailable": False,
+        }
+        with patch.object(
+            self.coord_mod,
+            "async_collect_reconcile_and_snapshot",
+            AsyncMock(return_value=(glitch_payload, glitch_snap)),
+        ):
+            res_glitch = asyncio.run(coord._async_update_data())
+
+        client.async_reconcile.assert_not_awaited()
+        self.assertEqual(res_glitch["husk"][0]["id"], "g1")
+
+    def test_recorder_16kb_stress_on_all_major_sensors(self) -> None:
+        from types import SimpleNamespace
+        from homeassistant.config_entries import ConfigEntry
+
+        entry = ConfigEntry("e_rec", data={}, options={self.const.CONF_ENABLE_POSTS: True})
+        children = ["Søren", "Åse", "Lærke", "Bodil"]
+        long_text = "Meget lang dansk tekst fra ugeplan og opslag med æøå " * 6
+
+        huge_data = {
+            "today": "2026-12-14",
+            "activeDay": "2026-12-14",
+            "activeDayLabel": "I dag",
+            "parserVersion": "0.3.3",
+            "updated": "2026-12-14T08:00:00+01:00",
+            "children": [{"name": c, "showTomorrow": False} for c in children],
+            "children_status": [
+                {
+                    "name": c,
+                    "institution_type": "school",
+                    "presence_state": "Kommet/Til stede",
+                    "location": "Bygning A / Klasse 3.B",
+                    "comment": long_text,
+                }
+                for c in children
+            ],
+            "today_lessons": {
+                c: [
+                    {"subject": f"Fag {i} {long_text[:30]}", "start": "08:00", "end": "09:30", "note": long_text[:60]}
+                    for i in range(10)
+                ]
+                for c in children
+            },
+            "tomorrow_lessons": {
+                c: [
+                    {"subject": f"I morgen {i} {long_text[:30]}", "start": "08:00", "end": "09:30", "note": long_text[:60]}
+                    for i in range(10)
+                ]
+                for c in children
+            },
+            "husk": [
+                {
+                    "id": f"h_{i}",
+                    "child": children[i % 4],
+                    "date": "2026-12-14",
+                    "type": "husk",
+                    "stream": "kid_packing",
+                    "title": f"Husk opgave {i} {long_text[:90]}",
+                    "quote": long_text,
+                    "timePlace": long_text[:100],
+                }
+                for i in range(60)
+            ],
+            "parentTasks": [
+                {
+                    "id": f"pt_{i}",
+                    "child": children[i % 4],
+                    "deadline": "2026-12-18",
+                    "type": "betaling",
+                    "stream": "parent_task",
+                    "title": f"Forældreopgave {i} {long_text[:90]}",
+                    "quote": long_text,
+                    "timePlace": long_text[:100],
+                    "mobilePayBox": "9988AA",
+                    "rsvpPhone": "+4520304050",
+                    "smsRsvpHref": "sms:+4520304050?body=Ja%20tak",
+                }
+                for i in range(60)
+            ],
+            "postSummaries": [
+                {
+                    "id": f"post_{i}",
+                    "kind": "post",
+                    "child": children[i % 4],
+                    "title": f"Opslag {i} {long_text[:90]}",
+                    "summary": long_text,
+                    "publishedAt": "2026-12-14T07:00:00+01:00",
+                    "relevant": True,
+                    "actionCount": 2,
+                }
+                for i in range(60)
+            ],
+        }
+        coord = SimpleNamespace(
+            data=huge_data,
+            completed_ids={},
+            dismissed_ids={},
+            _opt=lambda k, d=None: entry.options.get(k, entry.data.get(k, d)),
+        )
+
+        for cls in (
+            self.sensor_mod.AulaFamilyHuskSensor,
+            self.sensor_mod.AulaParentTasksSensor,
+            self.sensor_mod.AulaPostsSummarySensor,
+        ):
+            sensor = cls(coord, entry)
+            attrs = sensor.extra_state_attributes
+            encoded = json.dumps(attrs, ensure_ascii=False).encode("utf-8")
+            self.assertLessEqual(
+                len(encoded),
+                14336,
+                f"{cls.__name__} exceeded Recorder budget: {len(encoded)} bytes",
+            )
+
+    def test_calendar_local_tz_half_open_bounds(self) -> None:
+        from types import SimpleNamespace
+        from homeassistant.config_entries import ConfigEntry
+
+        entry = ConfigEntry("e_cal")
+        coord = SimpleNamespace(
+            dismissed_ids={},
+            data={
+                "actions": [
+                    {
+                        "id": "cal_dec4",
+                        "child": "Søren",
+                        "date": "2026-12-04",
+                        "type": "tur",
+                        "title": "Tur til skoven",
+                    }
+                ]
+            },
+        )
+        cal = self.cal_mod.AulaSmartCalendar(coord, entry)
+
+        # In Europe/Copenhagen (CET = UTC+1):
+        # 2026-12-04 all-day spans [2026-12-03T23:00Z, 2026-12-04T23:00Z)
+        # 1) Query ending exactly at local midnight 2026-12-04 00:00 CET (= 2026-12-03 23:00 UTC) -> excluded
+        before_evs = asyncio.run(
+            cal.async_get_events(
+                None,
+                datetime(2026, 12, 3, 22, 0, tzinfo=timezone.utc),
+                datetime(2026, 12, 3, 23, 0, tzinfo=timezone.utc),
+            )
+        )
+        self.assertEqual(before_evs, [])
+
+        # 2) Query starting at local midnight 2026-12-04 00:00 CET (= 2026-12-03 23:00 UTC) -> included
+        inside_evs = asyncio.run(
+            cal.async_get_events(
+                None,
+                datetime(2026, 12, 3, 23, 0, tzinfo=timezone.utc),
+                datetime(2026, 12, 3, 23, 30, tzinfo=timezone.utc),
+            )
+        )
+        self.assertEqual(len(inside_evs), 1)
+        self.assertEqual(inside_evs[0].uid, "cal_dec4")
+
+        # 3) Query starting exactly at local end 2026-12-05 00:00 CET (= 2026-12-04 23:00 UTC) -> excluded
+        after_evs = asyncio.run(
+            cal.async_get_events(
+                None,
+                datetime(2026, 12, 4, 23, 0, tzinfo=timezone.utc),
+                datetime(2026, 12, 5, 0, 0, tzinfo=timezone.utc),
+            )
+        )
+        self.assertEqual(after_evs, [])
+
+
+class TestDaycareMultiChildAndFeedbackFlow(unittest.TestCase):
+    """Regression tests for daycare mode, per-child glitch guard, 4-child budget, To-Do dismiss, and templates."""
+
+    def setUp(self) -> None:
+        _install_ha_stubs()
+        self.const = _load_submodule("const")
+        self.collector = _load_submodule("aula_collector")
+        self.coord_mod = _load_submodule("coordinator")
+        self.engine_mod = _load_submodule("engine_client")
+        self.sensor_mod = _load_submodule("sensor")
+        self.sensor_helpers = _load_submodule("sensor_helpers")
+        self.todo_mod = _load_submodule("todo")
+
+    def test_daycare_only_posts_never_stall_and_zero_post_days_refresh(self) -> None:
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock, patch
+        from homeassistant.config_entries import ConfigEntry
+
+        entry = ConfigEntry(
+            "e_daycare",
+            data={
+                self.const.CONF_CHILDREN: [
+                    {"name": "Nora", "sensor_entity_id": "sensor.vuggestue_nora", "institution_type": "kindergarten"},
+                ]
+            },
+            options={self.const.CONF_ENABLE_POSTS: True},
+        )
+        health_ok = self.engine_mod.EngineHealth(
+            ok=True, engine="aula-local-engine", version="0.1.0", parser_version="0.3.3",
+            ocr_enabled=True, ocr_available=True, onnx_enabled=False, onnx_available=False,
+            onnx_ready=False, onnx_model_id=None,
+        )
+        client = SimpleNamespace(
+            base_url="http://127.0.0.1:8787",
+            async_health=AsyncMock(return_value=health_ok),
+            async_reconcile=AsyncMock(
+                side_effect=[
+                    {
+                        "today": "2026-12-15",
+                        "actions": [{"id": "post_2", "child": "Nora", "date": "2026-12-15", "title": "Ekstra bleer"}],
+                        "husk": [{"id": "post_2", "child": "Nora", "date": "2026-12-15", "title": "Ekstra bleer"}],
+                        "parentTasks": [],
+                        "children": [{"name": "Nora", "showTomorrow": False}],
+                    },
+                    {
+                        "today": "2026-12-16",
+                        "actions": [],
+                        "husk": [],
+                        "parentTasks": [],
+                        "children": [{"name": "Nora", "showTomorrow": False}],
+                    },
+                ]
+            ),
+        )
+        hass = SimpleNamespace(
+            states=SimpleNamespace(get=lambda _e: None, async_all=lambda _d=None: []),
+            data={},
+        )
+        coord = self.coord_mod.AulaSmartCoordinator(hass, entry, client)
+        coord._store.async_save = AsyncMock()
+        # Seed prior daycare-only state (never had weekPlans, already had a post-derived husk item)
+        coord._had_week_plans = {}
+        coord._last_good = {
+            "today": "2026-12-14",
+            "actions": [{"id": "post_1", "child": "Nora", "date": "2026-12-14", "title": "Regntøj"}],
+            "husk": [{"id": "post_1", "child": "Nora", "date": "2026-12-14", "title": "Regntøj"}],
+            "parentTasks": [],
+            "children": [{"name": "Nora", "showTomorrow": False}],
+        }
+        daycare_snap = {
+            "children_status": [{"name": "Nora", "institution_type": "kindergarten", "presence_state": "Kommet"}],
+            "today_lessons": {},
+            "tomorrow_lessons": {},
+            "next_school_day_lessons": {},
+            "lessons_by_date": {},
+            "all_children_unavailable": False,
+            "any_child_unavailable": False,
+        }
+
+        # 1) New daycare post arrives with empty weekPlans -> must reconcile (never stall)
+        payload_with_post = {
+            "today": "2026-12-15",
+            "children": [{"name": "Nora", "weekPlans": [], "timetableLessons": []}],
+            "posts": [{"id": "p2", "title": "Bleer", "content": "Husk ekstra bleer tirsdag"}],
+            "messages": [],
+            "notes": [],
+        }
+        with patch.object(
+            self.coord_mod,
+            "async_collect_reconcile_and_snapshot",
+            AsyncMock(return_value=(payload_with_post, daycare_snap)),
+        ):
+            res1 = asyncio.run(coord._async_update_data())
+        self.assertEqual(client.async_reconcile.await_count, 1)
+        self.assertEqual(res1["today"], "2026-12-15")
+        self.assertEqual(res1["husk"][0]["id"], "post_2")
+
+        # 2) Quiet 0-post day next morning -> still refreshes today cleanly
+        payload_quiet = {
+            "today": "2026-12-16",
+            "children": [{"name": "Nora", "weekPlans": [], "timetableLessons": []}],
+            "posts": [],
+            "messages": [],
+            "notes": [],
+        }
+        with patch.object(
+            self.coord_mod,
+            "async_collect_reconcile_and_snapshot",
+            AsyncMock(return_value=(payload_quiet, daycare_snap)),
+        ):
+            res2 = asyncio.run(coord._async_update_data())
+        self.assertEqual(client.async_reconcile.await_count, 2)
+        self.assertEqual(res2["today"], "2026-12-16")
+        self.assertEqual(res2["husk"], [])
+
+    def test_per_child_empty_ugeplan_glitch_preserves_last_good(self) -> None:
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock, patch
+        from homeassistant.config_entries import ConfigEntry
+
+        entry = ConfigEntry(
+            "e_per_child_glitch",
+            data={
+                self.const.CONF_CHILDREN: [
+                    {"name": "Emil", "sensor_entity_id": "sensor.skole_emil"},
+                    {"name": "Freja", "sensor_entity_id": "sensor.skole_freja"},
+                ]
+            },
+        )
+        health_ok = self.engine_mod.EngineHealth(
+            ok=True, engine="aula-local-engine", version="0.1.0", parser_version="0.3.3",
+            ocr_enabled=True, ocr_available=True, onnx_enabled=False, onnx_available=False,
+            onnx_ready=False, onnx_model_id=None,
+        )
+        client = SimpleNamespace(
+            base_url="http://127.0.0.1:8787",
+            async_health=AsyncMock(return_value=health_ok),
+            async_reconcile=AsyncMock(),
+        )
+        hass = SimpleNamespace(
+            states=SimpleNamespace(get=lambda _e: None, async_all=lambda _d=None: []),
+            data={},
+        )
+        coord = self.coord_mod.AulaSmartCoordinator(hass, entry, client)
+        coord._had_week_plans = {"emil": True, "freja": True}
+        coord._last_good = {
+            "today": "2026-12-14",
+            "actions": [
+                {"id": "e1", "child": "Emil", "date": "2026-12-14", "title": "Svømmetøj"},
+                {"id": "f1", "child": "Freja", "date": "2026-12-14", "title": "Idrætstøj"},
+            ],
+            "husk": [
+                {"id": "e1", "child": "Emil", "date": "2026-12-14", "title": "Svømmetøj"},
+                {"id": "f1", "child": "Freja", "date": "2026-12-14", "title": "Idrætstøj"},
+            ],
+            "parentTasks": [],
+            "children": [{"name": "Emil", "showTomorrow": False}, {"name": "Freja", "showTomorrow": False}],
+        }
+        coord._last_snapshot = {
+            "children_status": [
+                {"name": "Emil", "institution_type": "school", "presence_state": "Kommet"},
+                {"name": "Freja", "institution_type": "school", "presence_state": "Kommet"},
+            ],
+            "today_lessons": {},
+            "tomorrow_lessons": {},
+            "next_school_day_lessons": {},
+            "lessons_by_date": {},
+        }
+        # Emil still has weekPlans, but Freja dropped to empty weekPlans -> must preserve last_good!
+        payload = {
+            "today": "2026-12-14",
+            "children": [
+                {"name": "Emil", "weekPlans": [{"html": "Husk svømmetøj"}], "timetableLessons": []},
+                {"name": "Freja", "weekPlans": [], "timetableLessons": [{"date": "2026-12-14", "subject": "Idræt"}]},
+            ],
+            "posts": [],
+            "messages": [],
+            "notes": [],
+        }
+        snap = {
+            "children_status": [
+                {"name": "Emil", "institution_type": "school", "presence_state": "Kommet"},
+                {"name": "Freja", "institution_type": "school", "presence_state": "Kommet"},
+            ],
+            "today_lessons": {},
+            "tomorrow_lessons": {},
+            "next_school_day_lessons": {},
+            "lessons_by_date": {},
+            "all_children_unavailable": False,
+            "any_child_unavailable": False,
+        }
+        with patch.object(
+            self.coord_mod,
+            "async_collect_reconcile_and_snapshot",
+            AsyncMock(return_value=(payload, snap)),
+        ):
+            res = asyncio.run(coord._async_update_data())
+
+        client.async_reconcile.assert_not_awaited()
+        self.assertEqual([i["id"] for i in res["husk"]], ["e1", "f1"])
+
+    def test_kindergarten_auto_upgrades_to_school_when_ugeplan_arrives(self) -> None:
+        from types import SimpleNamespace
+
+        st = SimpleNamespace(
+            entity_id="sensor.aula_freja",
+            state="Kommet/Til stede",
+            attributes={
+                "friendly_name": "Freja",
+                "ugeplan": "<div>Mandag: Husk idrætstøj og drikkedunk til 0.A</div>",
+            },
+        )
+        hass = SimpleNamespace(
+            states=SimpleNamespace(get=lambda eid: st if eid == "sensor.aula_freja" else None)
+        )
+        children_cfg = [
+            {
+                "name": "Freja",
+                "sensor_entity_id": "sensor.aula_freja",
+                "institution_type": "kindergarten",
+            }
+        ]
+        statuses = self.collector.collect_children_status(hass, children_cfg)
+        self.assertEqual(len(statuses), 1)
+        self.assertEqual(statuses[0]["institution_type"], "school")
+
+    def test_family_husk_engine_degraded_and_engine_status_redacts_last_error(self) -> None:
+        from types import SimpleNamespace
+        from homeassistant.config_entries import ConfigEntry
+
+        entry = ConfigEntry("e_deg")
+        coord_deg = SimpleNamespace(
+            completed_ids={},
+            dismissed_ids={},
+            client=SimpleNamespace(base_url="http://127.0.0.1:8787"),
+            data={
+                "today": "2026-12-14",
+                "activeDay": "2026-12-14",
+                "activeDayLabel": "I dag",
+                "engine_degraded": True,
+                "last_error": "HTTP 502 from http://198.51.100.50:8787 body=Emil secret",
+                "husk": [],
+                "children": [],
+                "children_status": [],
+            },
+        )
+        husk_sensor = self.sensor_mod.AulaFamilyHuskSensor(coord_deg, entry)
+        self.assertTrue(husk_sensor.extra_state_attributes["engine_degraded"])
+
+        eng_sensor = self.sensor_mod.AulaEngineStatusSensor(coord_deg, entry)
+        self.assertEqual(eng_sensor.native_value, "degraded")
+        redacted = eng_sensor.extra_state_attributes["last_error"]
+        self.assertEqual(redacted, "http_502")
+        self.assertNotIn("Emil", redacted)
+        self.assertNotIn("198.51.100", redacted)
+
+        coord_ok = SimpleNamespace(
+            completed_ids={},
+            dismissed_ids={},
+            data={"today": "2026-12-14", "husk": [], "children": [], "children_status": []},
+        )
+        self.assertFalse(self.sensor_mod.AulaFamilyHuskSensor(coord_ok, entry).extra_state_attributes["engine_degraded"])
+
+    def test_fit_recorder_budget_4_children_preserves_all_items_before_dropping_duplicates(self) -> None:
+        children = ["Emil", "Freja", "Lukas", "Nora"]
+        items = [
+            {
+                "id": f"item_{i}",
+                "child": children[i % 4],
+                "date": "2026-12-14" if i % 2 == 0 else "2026-12-15",
+                "title": f"Husk udstyr {i} til dagen",
+                "quote": "Citat fra ugeplan " * 3,
+            }
+            for i in range(28)
+        ]
+        lessons = {
+            c: [
+                {
+                    "subject": f"Fag {idx} for {c}",
+                    "start": "08:00",
+                    "end": "08:45",
+                    "note": "Lokale 12 ved idrætshallen med ekstra udstyr og skiftetøj",
+                }
+                for idx in range(10)
+            ]
+            for c in children
+        }
+        attrs = {
+            "items": list(items),
+            "today_items": [i for i in items if i["date"] == "2026-12-14"],
+            "tomorrow_items": [i for i in items if i["date"] == "2026-12-15"],
+            "active_day_items": [i for i in items if i["date"] == "2026-12-14"],
+            "children": [{"name": c, "extra": "x" * 100} for c in children],
+            "active_lessons": lessons,
+            "today_lessons": lessons,
+            "tomorrow_lessons": lessons,
+        }
+        # Confirm input exceeds 14KB before trimming
+        self.assertGreater(len(json.dumps(attrs, ensure_ascii=False).encode("utf-8")), 14336)
+
+        trimmed = self.sensor_helpers.fit_recorder_budget(attrs)
+        encoded = json.dumps(trimmed, ensure_ascii=False).encode("utf-8")
+        self.assertLessEqual(len(encoded), 14336)
+        # Redundant duplicate keys dropped first; all 28 items across all 4 children preserved!
+        self.assertNotIn("today_items", trimmed)
+        self.assertNotIn("tomorrow_items", trimmed)
+        self.assertNotIn("today_lessons", trimmed)
+        self.assertNotIn("tomorrow_lessons", trimmed)
+        self.assertEqual(len(trimmed["items"]), 28)
+        self.assertEqual({i["child"] for i in trimmed["items"]}, set(children))
+        self.assertEqual(set(trimmed["active_lessons"].keys()), set(children))
+
+    def test_todo_delete_todo_items_marks_dismissed(self) -> None:
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock
+        from homeassistant.config_entries import ConfigEntry
+        from homeassistant.components.todo import TodoListEntityFeature
+
+        entry = ConfigEntry("e_todo_del")
+        coord = SimpleNamespace(
+            completed_ids={},
+            dismissed_ids={},
+            data={"husk": [], "parentTasks": []},
+            async_set_dismissed=AsyncMock(),
+            async_set_completed=AsyncMock(),
+        )
+        for todo_ent in (
+            self.todo_mod.AulaFamilyPackingTodo(coord, entry),
+            self.todo_mod.AulaChildPackingTodo(coord, entry, "Bo"),
+            self.todo_mod.AulaParentTasksTodo(coord, entry),
+        ):
+            self.assertTrue(todo_ent._attr_supported_features & TodoListEntityFeature.UPDATE_TODO_ITEM)
+            self.assertTrue(todo_ent._attr_supported_features & TodoListEntityFeature.DELETE_TODO_ITEM)
+
+        fam_todo = self.todo_mod.AulaFamilyPackingTodo(coord, entry)
+        asyncio.run(fam_todo.async_delete_todo_items(["act_1", "", "act_2"]))
+        self.assertEqual(coord.async_set_dismissed.await_count, 2)
+        coord.async_set_dismissed.assert_any_await("act_1", True)
+        coord.async_set_dismissed.assert_any_await("act_2", True)
+
+    def test_bo_vs_boller_prefix_boundary(self) -> None:
+        from types import SimpleNamespace
+        from homeassistant.config_entries import ConfigEntry
+
+        self.assertEqual(
+            self.sensor_helpers.prefix_child_title("Bo", "Boller til fødselsdag"),
+            "Bo: Boller til fødselsdag",
+        )
+        self.assertEqual(
+            self.sensor_helpers.prefix_child_title("Bo", "Bo: Idrætstøj"),
+            "Bo: Idrætstøj",
+        )
+        self.assertEqual(
+            self.sensor_helpers.prefix_child_title("Bo", "Bo har tur i skoven"),
+            "Bo har tur i skoven",
+        )
+
+        # Verify summary, family todo, and parent task next_task all respect Bo vs Boller boundary
+        summary = self.sensor_helpers.format_items_summary(
+            [{"child": "Bo", "title": "Boller til klassefest", "completed": False}]
+        )
+        self.assertEqual(summary, "Bo: Boller til klassefest")
+
+        entry = ConfigEntry("e_bo")
+        coord = SimpleNamespace(
+            completed_ids={},
+            dismissed_ids={},
+            data={
+                "today": "2026-12-14",
+                "husk": [{"id": "b1", "child": "Bo", "date": "2026-12-14", "title": "Boller til klassefest"}],
+                "parentTasks": [
+                    {"id": "p1", "child": "Bo", "deadline": "2026-12-15", "title": "Boller bages til fredag"}
+                ],
+            },
+        )
+        fam_todo = self.todo_mod.AulaFamilyPackingTodo(coord, entry)
+        self.assertEqual(fam_todo.todo_items[0].summary, "Bo: Boller til klassefest")
+
+        pt_sensor = self.sensor_mod.AulaParentTasksSensor(coord, entry)
+        self.assertTrue(
+            pt_sensor.extra_state_attributes["next_task"].startswith("Bo: Boller bages til fredag")
+        )
+
+    def test_issue_templates_blueprints_and_docs_polish(self) -> None:
+        tpl_dir = REPO_ROOT / ".github" / "ISSUE_TEMPLATE"
+        for name in ("parser_miss.yml", "feature_request.yml", "bug_report.yml", "config.yml"):
+            self.assertTrue((tpl_dir / name).is_file(), f"Missing issue template {name}")
+
+        pm = yaml.safe_load((tpl_dir / "parser_miss.yml").read_text("utf-8"))
+        fields_by_id = {f.get("id"): f for f in pm["body"] if isinstance(f, dict) and f.get("id")}
+        self.assertIn("Meebook", fields_by_id["platform"]["attributes"]["options"])
+        self.assertIn("EasyIQ SkolePortal", fields_by_id["platform"]["attributes"]["options"])
+        self.assertIn("MinUddannelse", fields_by_id["platform"]["attributes"]["options"])
+        self.assertIn("Docendo", fields_by_id["platform"]["attributes"]["options"])
+        self.assertEqual(
+            fields_by_id["source_type"]["attributes"]["options"],
+            ["Ugeplan", "Skoleskema", "Opslag / Besked", "Fysisk seddel / PDF (OCR)"],
+        )
+        privacy_boxes = [f for f in pm["body"] if isinstance(f, dict) and f.get("type") == "checkboxes"]
+        self.assertTrue(privacy_boxes, "parser_miss.yml must include mandatory privacy checkboxes")
+        self.assertTrue(
+            any(opt.get("required") is True for opt in privacy_boxes[0]["attributes"]["options"])
+        )
+        pm_raw = (tpl_dir / "parser_miss.yml").read_text("utf-8")
+        self.assertIn("Download diagnostik", pm_raw)
+
+        fr = yaml.safe_load((tpl_dir / "feature_request.yml").read_text("utf-8"))
+        self.assertIn("Idé", fr["name"])
+        self.assertTrue(isinstance(fr["body"], list) and len(fr["body"]) >= 3)
+
+        cfg = yaml.safe_load((tpl_dir / "config.yml").read_text("utf-8"))
+        self.assertFalse(cfg["blank_issues_enabled"])
+        urls = [c["url"] for c in cfg["contact_links"]]
+        self.assertIn("https://github.com/scaarup/aula/issues", urls)
+
+        # Blueprint polish assertions
+        bp_dir = REPO_ROOT / "blueprints" / "automation" / "aula_smart"
+        ev_raw = (bp_dir / "evening_pack_notify.yaml").read_text("utf-8")
+        self.assertIn("dashboard_url:", ev_raw)
+        self.assertIn("selectattr('date', 'eq', tomorrow)", ev_raw)
+        self.assertIn("aula_smart_evening", ev_raw)
+        self.assertIn("clickAction", ev_raw)
+
+        mo_raw = (bp_dir / "morning_briefing_notify.yaml").read_text("utf-8")
+        self.assertIn("dashboard_url:", mo_raw)
+        self.assertIn("selectattr('date', 'eq', today_iso)", mo_raw)
+        self.assertIn("aula_smart_morning", mo_raw)
+        self.assertIn("clickAction", mo_raw)
+
+        wd_raw = (bp_dir / "aula_health_watchdog.yaml").read_text("utf-8")
+        self.assertIn("offline[0]", wd_raw)
+
+        pr_raw = (bp_dir / "presence_notify.yaml").read_text("utf-8")
+        self.assertIn("Aula - ", pr_raw)
+        self.assertIn("'n/a'", pr_raw)
+
+        # README & CHANGELOG hygiene
+        readme = (REPO_ROOT / "README.md").read_text("utf-8")
+        self.assertNotIn("\u2014", readme, "README.md must have 0 em-dashes")
+        self.assertNotIn("192." + "168.", readme.lower())
+        self.assertIn("English summary", readme)
+        self.assertIn("Trin 3", readme)
+        self.assertIn("Meebook", readme)
+        self.assertIn("docker-compose.example.yml", readme)
+
+        changelog = (REPO_ROOT / "CHANGELOG.md").read_text("utf-8")
+        self.assertNotIn("192." + "168.", changelog.lower())
+
+
+if __name__ == "__main__":
+    unittest.main()

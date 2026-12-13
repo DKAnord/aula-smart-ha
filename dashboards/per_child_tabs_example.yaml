@@ -1,0 +1,94 @@
+# Aula Smart (Local) - Familie + Faner pr. barn (Eksempel)
+# =========================================================
+# Viser hvordan du kombinerer et samlet familieoverblik med individuelle faner
+# pr. barn ved blot at sætte `child_filter` (eller vælge navnet i UI-editoren),
+# og skræddersyer v0.6.0-toggles til hhv. skolebarn og børnehave-/vuggestuebarn.
+#
+# Tip: Erstat "Freja" og "Noah" med dine egne børns fornavne som registreret i
+# integrationen - eller sæt `demo_children: 2` på kortene for at afprøve straks!
+
+views:
+  - title: Hele familien
+    path: aula-familie
+    icon: mdi:home-heart
+    type: sections
+    max_columns: 2
+    sections:
+      - type: grid
+        cards:
+          - type: custom:aula-smart-card
+            title: Familiens Skole & Husk
+            layout: standard
+            accent_theme: auto
+            show_status_strip: true
+            show_sleep_timeline: true
+            show_pack_progress: true
+            show_husk: true
+            show_weekplan_tab: true
+            show_parent_tasks: true
+            show_posts: true
+            show_schedule: true
+            show_birthdays_meetings: true
+            show_slip_scanner: true
+            show_search: true
+            show_completed: true
+            show_refresh_button: true
+            demo_children: 0
+
+  - title: Freja
+    path: aula-freja
+    icon: mdi:school
+    type: sections
+    max_columns: 2
+    sections:
+      - type: grid
+        cards:
+          - type: custom:aula-smart-card
+            title: Frejas Skoletaske & Skema
+            layout: standard
+            accent_theme: nordic_pine
+            # Låser kortet til ét skolebarn og skjuler overflødige filter-knapper
+            child_filter: Freja
+            show_status_strip: true
+            show_sleep_timeline: false
+            show_pack_progress: true
+            show_husk: true
+            show_weekplan_tab: true
+            show_parent_tasks: true
+            show_posts: true
+            show_schedule: true
+            show_birthdays_meetings: true
+            show_slip_scanner: true
+            show_search: true
+            show_completed: true
+            show_refresh_button: true
+            demo_children: 0
+
+  - title: Noah
+    path: aula-noah
+    icon: mdi:pine-tree
+    type: sections
+    max_columns: 2
+    sections:
+      - type: grid
+        cards:
+          - type: custom:aula-smart-card
+            title: Noahs Børnehave & Husk
+            layout: standard
+            accent_theme: warm_clay
+            # Skræddersyet til dagtilbud: 💤 lur-chip slået til, skole-skema/ugeplan slået fra
+            child_filter: Noah
+            show_status_strip: true
+            show_sleep_timeline: true
+            show_pack_progress: true
+            show_husk: true
+            show_weekplan_tab: false
+            show_parent_tasks: true
+            show_posts: true
+            show_schedule: false
+            show_birthdays_meetings: true
+            show_slip_scanner: true
+            show_search: true
+            show_completed: true
+            show_refresh_button: true
+            demo_children: 0

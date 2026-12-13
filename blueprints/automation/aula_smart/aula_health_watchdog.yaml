@@ -1,0 +1,171 @@
+blueprint:
+  name: "Aula Smart – Health Watchdog & auto-genindlæsning"
+  description: >
+    Overvåger dine Aula børnesensorer og den lokale parser-motor.
+    Hvis en Aula-sensor forbliver unavailable i længere tid, kan den automatisk
+    genindlæse Aula-integrationen (rate-begrænset med cooldown og deduplikeret
+    på tværs af flere børn) og sende en push-notifikation ved vedvarende fejl
+    eller degraderet motorstatus.
+  domain: automation
+  source_url: https://github.com/DKAnord/aula-smart-ha/blob/main/blueprints/automation/aula_smart/aula_health_watchdog.yaml
+  input:
+    aula_sensors:
+      name: Aula børnesensorer der skal overvåges
+      description: Vælg én eller flere børnesensorer fra Aula-integrationen.
+      selector:
+        entity:
+          domain: sensor
+          multiple: true
+    engine_status_sensor:
+      name: Aula Smart Motorstatus-sensor
+      default: sensor.aula_smart_local_motorstatus
+      selector:
+        entity:
+          domain: sensor
+    offline_minutes:
+      name: Offline-grænse før handling (minutter)
+      description: Hvor længe en Aula-sensor må være unavailable, før watchdog reagerer.
+      default: 30
+      selector:
+        number:
+          min: 5
+          max: 180
+          step: 5
+          unit_of_measurement: min
+    auto_reload_aula:
+      name: Genindlæs Aula-integration automatisk
+      description: Forsøg automatisk homeassistant.reload_config_entry på Aula ved offline-sensorer.
+      default: true
+      selector:
+        boolean: {}
+    cooldown_minutes:
+      name: Cooldown mellem advarsler (minutter)
+      description: Mindste pause mellem to watchdog-kørsler for at undgå notifikations-spam.
+      default: 120
+      selector:
+        number:
+          min: 15
+          max: 1440
+          step: 15
+          unit_of_measurement: min
+    notify_devices:
+      name: Mobil-enheder til notifikation (valgfri)
+      description: Vælg én eller flere telefoner, eller lad feltet stå tomt for lydløs auto-recovery.
+      default: []
+      selector:
+        device:
+          integration: mobile_app
+          multiple: true
+
+# Parallel mode (max: 2) ensures an active aula_offline cooldown never blocks engine_degraded alerts.
+# Simultaneous multi-child aula_offline triggers are deduplicated in conditions via canonical leader selection.
+mode: parallel
+max: 2
+max_exceeded: silent
+
+triggers:
+  - id: aula_offline
+    trigger: state
+    entity_id: !input aula_sensors
+    to: "unavailable"
+    for:
+      minutes: !input offline_minutes
+  - id: engine_degraded
+    trigger: state
+    entity_id: !input engine_status_sensor
+    to: "degraded"
+    not_from:
+      - "unknown"
+      - "unavailable"
+
+variables:
+  aula_sensors_input: !input aula_sensors
+
+conditions:
+  - condition: template
+    value_template: >-
+      {%- if trigger.id != 'aula_offline' -%}
+        true
+      {%- else -%}
+        {%- set sensors = [aula_sensors_input] if aula_sensors_input is string else (aula_sensors_input or []) -%}
+        {%- set offline = sensors | select('is_state', 'unavailable') | list -%}
+        {{ (offline | count) == 0 or trigger.entity_id == offline[0] }}
+      {%- endif -%}
+
+actions:
+  - variables:
+      do_reload: !input auto_reload_aula
+      engine_ent: !input engine_status_sensor
+      notify_devices: !input notify_devices
+      devices: "{{ [notify_devices] if notify_devices is string else (notify_devices or []) }}"
+      sensors: "{{ [aula_sensors_input] if aula_sensors_input is string else (aula_sensors_input or []) }}"
+      offline_before: "{{ sensors | select('is_state', 'unavailable') | list }}"
+      offline_count_before: "{{ offline_before | count }}"
+      aula_entry_id: >-
+        {%- if trigger.id == 'aula_offline' -%}
+          {{ config_entry_id(trigger.entity_id) or '' }}
+        {%- endif -%}
+  - if:
+      - condition: template
+        value_template: "{{ trigger.id == 'aula_offline' and do_reload and (aula_entry_id | trim) != '' }}"
+    then:
+      - action: homeassistant.reload_config_entry
+        continue_on_error: true
+        data:
+          entry_id: "{{ aula_entry_id | trim }}"
+      - delay:
+          seconds: 45
+  - variables:
+      offline_after: "{{ sensors | select('is_state', 'unavailable') | list }}"
+      offline_count_after: "{{ offline_after | count }}"
+      recovered: >-
+        {{ trigger.id == 'aula_offline'
+           and offline_count_after == 0
+           and states(trigger.entity_id) not in ['unavailable', 'unknown'] }}
+      subject_label: >-
+        {%- set fn = trigger.to_state.attributes.get('friendly_name', trigger.entity_id) -%}
+        {%- if offline_count_after > 1 -%}
+          {{ offline_count_after }} Aula-børnesensorer
+        {%- elif offline_count_before > 1 and recovered -%}
+          {{ offline_count_before }} Aula-børnesensorer
+        {%- else -%}
+          {{ fn }}
+        {%- endif -%}
+      last_err: "{{ state_attr(engine_ent, 'last_error') or 'Ingen fejlbesked' }}"
+      notify_tag: "{{ 'aula_smart_watchdog_engine' if trigger.id == 'engine_degraded' else 'aula_smart_watchdog_aula' }}"
+      notify_title: >-
+        {%- if trigger.id == 'engine_degraded' -%}
+          ⚠️ Aula Local Engine er degraderet
+        {%- elif recovered -%}
+          ✅ Aula-forbindelsen blev gendannet
+        {%- else -%}
+          ⚠️ Aula-sensor er offline
+        {%- endif -%}
+      notify_message: >-
+        {%- if trigger.id == 'engine_degraded' -%}
+          Den lokale parser-motor rapporterer 'degraded' ({{ last_err }}). Tjek add-on/container status.
+        {%- elif recovered -%}
+          {{ subject_label }} kom online igen efter automatisk genindlæsning af Aula.
+        {%- elif do_reload -%}
+          {{ subject_label }} er stadig unavailable efter genindlæsning. Tjek evt. MitID-login i Aula-integrationen.
+        {%- else -%}
+          {{ subject_label }} har været unavailable i over den valgte grænse.
+        {%- endif -%}
+  - repeat:
+      for_each: "{{ devices }}"
+      sequence:
+        - variables:
+            device_name: "{{ device_attr(repeat.item, 'name') }}"
+        - if:
+            - condition: template
+              value_template: "{{ device_name is not none and (device_name | trim) != '' }}"
+          then:
+            - action: "notify.mobile_app_{{ device_name | slugify }}"
+              continue_on_error: true
+              data:
+                title: "{{ notify_title }}"
+                message: "{{ notify_message }}"
+                data:
+                  tag: "{{ notify_tag }}"
+  - delay:
+      minutes: !input cooldown_minutes

@@ -1,0 +1,22 @@
+{
+  "domain": "aula_smart",
+  "name": "Aula Smart (Local)",
+  "after_dependencies": [
+    "aula",
+    "http",
+    "lovelace"
+  ],
+  "codeowners": [
+    "@DKAnord"
+  ],
+  "config_flow": true,
+  "documentation": "https://github.com/DKAnord/aula-smart-ha",
+  "integration_type": "service",
+  "iot_class": "local_polling",
+  "issue_tracker": "https://github.com/DKAnord/aula-smart-ha/issues",
+  "loggers": [
+    "custom_components.aula_smart"
+  ],
+  "requirements": [],
+  "version": "0.6.0"
+}

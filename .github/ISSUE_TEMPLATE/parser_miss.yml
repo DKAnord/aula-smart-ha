@@ -1,0 +1,60 @@
+name: "Manglende eller forkert huske-punkt (anonymiseret eksempel)"
+description: "Hjælp med at gøre skole-parser endnu bedre til din skoles ugeplaner, skema, opslag eller sedler (fx Meebook, EasyIQ, MinUddannelse, Docendo eller dagtilbud)."
+labels: ["parser-feedback"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Vigtigt om privatliv:** Udskift altid rigtige navne (fx med *Emil*), skolenavne, lærernavne, adresser og telefonnumre (fx med `12345678`) før du poster.
+        **Tip:** Du kan valgfrit vedhæfte output fra **Indstillinger -> Enheder og tjenester -> Aula Smart (Local) -> ⋮ -> Download diagnostik** i Home Assistant (indeholder udelukkende tællere og versioner - 0 persondata).
+        Rettelser i dansk sprogforståelse laves i den åbne MIT-motor [`taskero-dk/skole-parser`](https://github.com/taskero-dk/skole-parser), så alle brugere får glæde af forbedringen.
+  - type: dropdown
+    id: platform
+    attributes:
+      label: "Skoleplatform"
+      options:
+        - EasyIQ SkolePortal
+        - MinUddannelse
+        - Meebook
+        - Docendo
+        - Daginstitution / Børnehave / Vuggestue
+        - Anden / Ved ikke
+    validations:
+      required: true
+  - type: dropdown
+    id: source_type
+    attributes:
+      label: "Kildetype"
+      options:
+        - Ugeplan
+        - Skoleskema
+        - Opslag / Besked
+        - Fysisk seddel / PDF (OCR)
+    validations:
+      required: true
+  - type: textarea
+    id: sample
+    attributes:
+      label: "Anonymiseret tekstuddrag"
+      placeholder: "Fredag 18/12: Husk nissehue og ekstra madpakke til julehygge."
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: "Hvad blev fundet vs. hvad forventede du?"
+    validations:
+      required: true
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: "Download diagnostik fra Home Assistant (valgfri)"
+      description: "Indsæt gerne JSON fra Download diagnostik (indeholder kun tællere/versioner, 0 persondata)."
+      render: json
+  - type: checkboxes
+    id: privacy_confirm
+    attributes:
+      label: "Privatlivsbekræftelse"
+      options:
+        - label: "Jeg har erstattet rigtige navne, skoler, lærere og telefonnumre med fiktive eksempler (ingen persondata)."
+          required: true

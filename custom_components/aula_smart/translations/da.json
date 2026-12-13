@@ -1,0 +1,141 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Forbind til Aula Local Engine",
+        "description": "Angiv URL til din lokale aula-local-engine Add-on eller Docker-container (100 % lokalt, ingen AI API-nøgler).",
+        "data": {
+          "engine_url": "Engine URL"
+        },
+        "data_description": {
+          "engine_url": "For HAOS Add-on: åbn Indstillinger → Tilføjelser → Aula Local Engine → Info → Værtsnavn og angiv http://[værtsnavn]:8787 (standard fra GitHub-repo: http://77e7bd71-aula-local-engine:8787). Ved Docker bruges http://aula-local-engine:8787 (delt Docker-netværk) eller http://127.0.0.1:8787 (host-netværk)."
+        }
+      },
+      "children": {
+        "title": "Vælg børn fra Aula",
+        "description": "Forbundet til skole-parser v{parser_version}. Fandt automatisk {discovered_count} Aula-børnesensor(er). Vælg hvilke børn der skal analyseres.",
+        "data": {
+          "selected_sensors": "Aula børnesensorer",
+          "evening_flip_hour": "Skift automatisk til 'I morgen' kl. (time)",
+          "enable_posts_messages": "Analyser også Aula opslag & beskeder (100 % read-only)",
+          "enabled_gear_rules": "Aktive skema-sikkerhedsnet"
+        },
+        "data_description": {
+          "selected_sensors": "Vælg de børnesensorer som Aula-integrationen har oprettet.",
+          "evening_flip_hour": "Efter dette tidspunkt (f.eks. kl. 16) skifter fokus automatisk til næste skoledag.",
+          "enable_posts_messages": "Valgfri read-only hentning af Aula opslag og beskeder via aula.api_call (markerer aldrig som læst). Lad den være slået fra, hvis du kun ønsker ugeplaner og skema.",
+          "enabled_gear_rules": "Tilføj automatisk huskeliste-påmindelser for idræt, svømning, udeskole og bibliotek ud fra skoleskemaet, selv hvis ugeplanen ikke nævner dem."
+        }
+      },
+      "reconfigure": {
+        "title": "Omkonfigurer Aula Smart (Local)",
+        "description": "Opdater URL til den lokale motor eller valgte Aula børnesensorer uden at miste gemte afkrydsninger eller scannede sedler.",
+        "data": {
+          "engine_url": "Engine URL",
+          "selected_sensors": "Aula børnesensorer"
+        },
+        "data_description": {
+          "engine_url": "For HAOS Add-on: se Add-on → Info → Værtsnavn og angiv http://[værtsnavn]:8787. Ved Docker bruges http://aula-local-engine:8787 (delt Docker-netværk) eller http://127.0.0.1:8787 (host-netværk).",
+          "selected_sensors": "Vælg alle Aula børnesensorer der skal følges. Tilhørende skemakalendere findes automatisk."
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "Kunne ikke nå aula-local-engine på den angivne URL. Tjek at Add-on'en kører og tjek Add-on → Info → Værtsnavn.",
+      "invalid_url": "Angiv en gyldig http:// eller https:// URL med værtsnavn uden brugeroplysninger, forespørgsel eller fragment (f.eks. http://77e7bd71-aula-local-engine:8787).",
+      "no_children_selected": "Vælg mindst én Aula børnesensor."
+    },
+    "abort": {
+      "already_configured": "Denne Aula Local Engine er allerede opsat.",
+      "reconfigure_successful": "Konfigurationen for Aula Smart (Local) er opdateret."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Indstillinger for Aula Smart (Local)",
+        "description": "Vil du tilføje/fjerne børn eller ændre Engine URL uden at miste afkrydsninger? Brug integrationsmenuen (⋮) → Omkonfigurer.",
+        "data": {
+          "evening_flip_hour": "Skift automatisk til 'I morgen' kl. (time)",
+          "scan_interval_minutes": "Opdateringsinterval (minutter)",
+          "enable_posts_messages": "Analyser Aula opslag & beskeder (read-only)",
+          "use_onnx_gate": "Brug lokal ONNX-gate",
+          "enabled_gear_rules": "Aktive skema-sikkerhedsnet"
+        },
+        "data_description": {
+          "evening_flip_hour": "Efter dette tidspunkt (12-22) skifter kort og pakkesensorer automatisk til næste skoledag.",
+          "scan_interval_minutes": "Hvor ofte lokale Aula-entiteter tjekkes og analyseres i aula-local-engine (5-120 minutter).",
+          "enable_posts_messages": "Valgfri read-only hentning via aula.api_call (markerer aldrig som læst). Kræver tjenesten aula.api_call fra Aula-integrationen.",
+          "use_onnx_gate": "Valgfrit lokalt dansk ONNX-støjfilter. Kræver aktivering og modelfil i Add-on'en.",
+          "enabled_gear_rules": "Automatiske huskeliste-påmindelser ud fra skoleskemaet (idræt, svømning, udeskole, bibliotek)."
+        }
+      }
+    }
+  },
+  "services": {
+    "refresh": {
+      "name": "Genanalyser Aula lokalt",
+      "description": "Tvinger en øjeblikkelig lokal genanalyse af ugeplaner, skema og opslag gennem aula-local-engine (skole-parser)."
+    },
+    "parse_text": {
+      "name": "Analyser dansk tekst lokalt",
+      "description": "Sender vilkårlig dansk skoletekst til aula-local-engine og returnerer strukturerede huskeliste- og forældreopgaver uden sky-AI.",
+      "fields": {
+        "text": {
+          "name": "Tekst",
+          "description": "Dansk skole- eller daginstitutionstekst som skal analyseres lokalt."
+        },
+        "child": {
+          "name": "Barn (valgfrit)",
+          "description": "Navn på barn som fundne punkter skal knyttes til."
+        },
+        "title": {
+          "name": "Overskrift / emne (valgfrit)",
+          "description": "Valgfri overskrift eller emnekontekst for teksten."
+        },
+        "source": {
+          "name": "Kilde",
+          "description": "Kildetype-hint til den lokale parser."
+        },
+        "save_as_note": {
+          "name": "Gem i Aula Smart-overblikket",
+          "description": "Gem noten lokalt og vis fundne punkter i Aula Smart-entiteterne."
+        },
+        "note_id": {
+          "name": "Unikt note-ID (valgfrit)",
+          "description": "Valgfrit stabilt ID for at erstatte en eksisterende gemt note."
+        }
+      }
+    },
+    "parse_media": {
+      "name": "Analyser PDF eller skoleseddel-billede lokalt (admin)",
+      "description": "Kræver administrator. Udtrækker tekst lokalt (PDF-tekstlag eller lokal dansk Tesseract OCR) fra en allowlisted filsti og analyserer med skole-parser.",
+      "fields": {
+        "file_path": {
+          "name": "Lokal filsti (skal være allowlisted i HA)",
+          "description": "Sti til lokal PDF eller billede inden for Home Assistants allowlist_external_dirs."
+        },
+        "mime_type": {
+          "name": "MIME-type (valgfrit)",
+          "description": "Valgfri MIME-type (gættes ellers automatisk ud fra filnavnet)."
+        },
+        "child": {
+          "name": "Barn (valgfrit)",
+          "description": "Navn på barn som fundne punkter skal knyttes til."
+        },
+        "title": {
+          "name": "Titel (valgfrit)",
+          "description": "Valgfri dokumenttitel (bruger ellers filnavnet)."
+        },
+        "save_as_note": {
+          "name": "Gem fundne punkter i Aula Smart-overblikket",
+          "description": "Gem udtrukket resumé lokalt og opdater Aula Smart-entiteterne."
+        },
+        "note_id": {
+          "name": "Unikt note-ID (valgfrit)",
+          "description": "Valgfrit stabilt ID for at erstatte en eksisterende gemt note."
+        }
+      }
+    }
+  }
+}

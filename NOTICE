@@ -1,0 +1,12 @@
+Aula Smart (Local) for Home Assistant
+Copyright (c) 2026 DKAnord
+
+This integration is licensed under the MIT License (see LICENSE).
+
+Third-party projects & acknowledgements:
+- `scaarup/aula` (https://github.com/scaarup/aula, GPL-3.0) - Distinct, separate companion integration for Home Assistant providing the underlying read-only Aula sensors, schedules, and API transport. No code is derived from or linked to `scaarup/aula`; Aula Smart (Local) interacts strictly via Home Assistant entity states and service APIs.
+- `skole-parser` (https://github.com/taskero-dk/skole-parser, MIT License) - Zero-dependency Danish school & parent-message parser.
+- Home Assistant (https://www.home-assistant.io/) & HACS (https://hacs.xyz/).
+
+Disclaimer:
+Aula Smart (Local) is an independent open-source parent tool and is NOT affiliated with, endorsed by, or connected to KOMBIT A/S, Aula, EasyIQ, MinUddannelse, Meebook, Docendo, or MitID.

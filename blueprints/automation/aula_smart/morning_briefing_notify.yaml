@@ -1,0 +1,117 @@
+blueprint:
+  name: "Aula Smart – Morgenbriefing"
+  description: >
+    Sender en kort morgen-notifikation med dagens uafkrydsede huskepunkter samt
+    eventuelle skemaændringer eller ture i dag. Helt tavs hvis dagens liste er tom.
+  domain: automation
+  source_url: https://github.com/DKAnord/aula-smart-ha/blob/main/blueprints/automation/aula_smart/morning_briefing_notify.yaml
+  input:
+    notify_time:
+      name: Tidspunkt
+      description: Klokkeslæt for morgenbriefingen.
+      default: "07:00:00"
+      selector:
+        time: {}
+    weekdays_only:
+      name: Kun hverdage (man–fre)
+      description: Spring automatisk weekender over.
+      default: true
+      selector:
+        boolean: {}
+    husk_sensor:
+      name: Aula Smart Husk-sensor
+      default: sensor.aula_smart_local_husk
+      selector:
+        entity:
+          domain: sensor
+    notify_devices:
+      name: Mobil-enheder til notifikation
+      description: Vælg én eller flere telefoner (Home Assistant Companion App).
+      selector:
+        device:
+          integration: mobile_app
+          multiple: true
+    dashboard_url:
+      name: Dashboard-sti ved tryk på notifikation (valgfri)
+      description: "Fx /lovelace/skole eller /dashboard-skole/0. Lad feltet stå tomt for standardvisning."
+      default: ""
+      selector:
+        text: {}
+
+mode: single
+
+triggers:
+  - trigger: time
+    at: !input notify_time
+
+conditions:
+  - condition: template
+    value_template: >-
+      {%- set only_wk = weekdays_only -%}
+      {{ (not only_wk) or (now().isoweekday() <= 5) }}
+
+variables:
+  weekdays_only: !input weekdays_only
+  husk_ent: !input husk_sensor
+  notify_devices: !input notify_devices
+  dash_url_input: !input dashboard_url
+
+actions:
+  - variables:
+      devices: "{{ [notify_devices] if notify_devices is string else (notify_devices or []) }}"
+      dash_url: "{{ (dash_url_input or '') | string | trim }}"
+      today_iso: "{{ state_attr(husk_ent, 'today') or now().date().isoformat() }}"
+      all_items: "{{ state_attr(husk_ent, 'items') or [] }}"
+      today_items: >-
+        {%- set raw_today = state_attr(husk_ent, 'today_items') -%}
+        {{ raw_today if raw_today else (all_items | selectattr('date', 'eq', today_iso) | list) }}
+      special_items: >-
+        {%- set out = namespace(l=[], seen=[]) -%}
+        {%- for i in (today_items + all_items) -%}
+          {%- set iid = i.get('id') or i.get('title', '') -%}
+          {%- if not i.get('completed')
+                 and i.get('date') == today_iso
+                 and i.get('type') in ['aendring', 'tur']
+                 and iid not in out.seen -%}
+            {%- set out.seen = out.seen + [iid] -%}
+            {%- set icon = '🚌 ' if i.get('type') == 'tur' else '⚠️ ' -%}
+            {%- set prefix = i.get('child') ~ ': ' if i.get('child') else '' -%}
+            {%- set tp = ' (' ~ i.get('time_place') ~ ')' if i.get('time_place') else '' -%}
+            {%- set out.l = out.l + [icon ~ prefix ~ i.get('title', '') ~ tp] -%}
+          {%- endif -%}
+        {%- endfor -%}
+        {{ out.l }}
+      pack_items: >-
+        {%- set out = namespace(l=[]) -%}
+        {%- for i in today_items if not i.get('completed') and i.get('type') not in ['aendring', 'tur'] -%}
+          {%- set prefix = i.get('child') ~ ': ' if i.get('child') else '' -%}
+          {%- set out.l = out.l + [prefix ~ i.get('title', '')] -%}
+        {%- endfor -%}
+        {{ out.l }}
+      notify_message: >-
+        {%- if special_items %}{{ special_items | join(' · ') }}{% endif -%}
+        {%- if special_items and pack_items %} | {% endif -%}
+        {%- if pack_items %}Husk: {{ pack_items | join(' · ') }}{% endif -%}
+      notify_data: >-
+        {%- if dash_url -%}
+          {{ {'tag': 'aula_smart_morning', 'url': dash_url, 'clickAction': dash_url} }}
+        {%- else -%}
+          {{ {'tag': 'aula_smart_morning'} }}
+        {%- endif -%}
+  - condition: template
+    value_template: "{{ (pack_items | count) > 0 or (special_items | count) > 0 }}"
+  - repeat:
+      for_each: "{{ devices }}"
+      sequence:
+        - variables:
+            device_name: "{{ device_attr(repeat.item, 'name') }}"
+        - if:
+            - condition: template
+              value_template: "{{ device_name is not none and (device_name | trim) != '' }}"
+          then:
+            - action: "notify.mobile_app_{{ device_name | slugify }}"
+              continue_on_error: true
+              data:
+                title: "☀️ Godmorgen · Skole & Husk"
+                message: "{{ notify_message }}"
+                data: "{{ notify_data }}"

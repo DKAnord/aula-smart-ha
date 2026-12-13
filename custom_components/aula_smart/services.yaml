@@ -1,0 +1,92 @@
+refresh:
+  name: Re-analyze Aula locally
+  description: Triggers an immediate local re-analysis of weekly plans, timetables, and posts through aula-local-engine (skole-parser).
+
+parse_text:
+  name: Parse Danish school text locally
+  description: Sends arbitrary Danish school text to aula-local-engine and returns structured packing items and parent tasks without cloud AI.
+  fields:
+    text:
+      name: Text
+      description: Danish school or daycare text to parse locally.
+      required: true
+      selector:
+        text:
+          multiline: true
+    child:
+      name: Child (optional)
+      description: Child name to attribute extracted items to.
+      required: false
+      selector:
+        text: {}
+    title:
+      name: Title / subject (optional)
+      description: Optional heading or subject context for the text.
+      required: false
+      selector:
+        text: {}
+    source:
+      name: Source
+      description: Content source type hint for the parser.
+      default: prose
+      selector:
+        select:
+          options:
+            - prose
+            - post
+            - photo
+            - calendar
+    save_as_note:
+      name: Save to Aula Smart overview
+      description: Persist the note locally and include extracted items in Aula Smart entities.
+      default: false
+      selector:
+        boolean: {}
+    note_id:
+      name: Unique note ID (optional)
+      description: Optional stable identifier to replace an existing saved note.
+      required: false
+      selector:
+        text: {}
+
+parse_media:
+  name: Parse PDF or paper slip image locally (admin)
+  description: Admin only. Extracts text locally (PDF text layer or Danish Tesseract OCR) from an allowlisted file path and parses it with skole-parser.
+  fields:
+    file_path:
+      name: Local file path (must be allowlisted in HA)
+      description: Path to a local PDF or image inside Home Assistant allowlist_external_dirs.
+      required: true
+      example: "/media/aula/invitation.jpg"
+      selector:
+        text: {}
+    mime_type:
+      name: MIME type (optional)
+      description: Optional MIME type override (auto-detected from filename when omitted).
+      required: false
+      selector:
+        text: {}
+    child:
+      name: Child (optional)
+      description: Child name to attribute extracted items to.
+      required: false
+      selector:
+        text: {}
+    title:
+      name: Title (optional)
+      description: Optional document title (defaults to filename stem).
+      required: false
+      selector:
+        text: {}
+    save_as_note:
+      name: Save extracted items to Aula Smart overview
+      description: Persist extracted summary locally and refresh Aula Smart entities.
+      default: false
+      selector:
+        boolean: {}
+    note_id:
+      name: Unique note ID (optional)
+      description: Optional stable identifier to replace an existing saved note.
+      required: false
+      selector:
+        text: {}

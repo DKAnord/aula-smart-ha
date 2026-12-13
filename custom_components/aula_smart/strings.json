@@ -1,0 +1,141 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Connect to Aula Local Engine",
+        "description": "Enter the URL of your local aula-local-engine Add-on or Docker container (100% local, zero cloud AI API keys).",
+        "data": {
+          "engine_url": "Engine URL"
+        },
+        "data_description": {
+          "engine_url": "For the HAOS Add-on, open Settings → Add-ons → Aula Local Engine → Info → Hostname and enter http://[hostname]:8787 (default GitHub repo hostname: http://77e7bd71-aula-local-engine:8787). For Docker, use http://aula-local-engine:8787 (shared Docker network) or http://127.0.0.1:8787 (host network)."
+        }
+      },
+      "children": {
+        "title": "Select Aula Children",
+        "description": "Connected to skole-parser v{parser_version}. Automatically discovered {discovered_count} Aula child sensor(s). Select which children to analyze.",
+        "data": {
+          "selected_sensors": "Aula child sensors",
+          "evening_flip_hour": "Auto-switch to 'Tomorrow' at hour",
+          "enable_posts_messages": "Also analyze Aula posts & messages (100% read-only)",
+          "enabled_gear_rules": "Active timetable gear fallbacks"
+        },
+        "data_description": {
+          "selected_sensors": "Choose the child sensor entities created by the Aula integration.",
+          "evening_flip_hour": "After this hour (e.g. 16), the active school day rolls over to the next school day.",
+          "enable_posts_messages": "Opt-in read-only fetch of recent Aula posts and threads via aula.api_call (never marks read). Leave off if you only want weekly plans and timetables.",
+          "enabled_gear_rules": "Automatically remind about packing gear (PE, swimming, outdoor school, library) from timetable lessons even when not mentioned in the weekly plan."
+        }
+      },
+      "reconfigure": {
+        "title": "Reconfigure Aula Smart (Local)",
+        "description": "Update your local engine URL or selected Aula child sensors without losing saved checkmarks or scanned slips.",
+        "data": {
+          "engine_url": "Engine URL",
+          "selected_sensors": "Aula child sensors"
+        },
+        "data_description": {
+          "engine_url": "For the HAOS Add-on, check Add-on → Info → Hostname and enter http://[hostname]:8787. For Docker, use http://aula-local-engine:8787 (shared Docker network) or http://127.0.0.1:8787 (host network).",
+          "selected_sensors": "Select all Aula child sensors to monitor. Matching timetable calendars are discovered automatically."
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "Could not reach aula-local-engine at the given URL. Make sure the Add-on is running and verify Add-on → Info → Hostname.",
+      "invalid_url": "Enter a valid http:// or https:// URL with a hostname and no credentials, query string, or fragment (e.g. http://77e7bd71-aula-local-engine:8787).",
+      "no_children_selected": "Please select at least one Aula child sensor."
+    },
+    "abort": {
+      "already_configured": "This Aula Local Engine is already configured.",
+      "reconfigure_successful": "Aula Smart (Local) configuration updated."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Aula Smart (Local) Options",
+        "description": "Need to add/remove children or update the engine URL without losing checkmarks? Use the integration menu (⋮) → Reconfigure.",
+        "data": {
+          "evening_flip_hour": "Auto-switch to 'Tomorrow' at hour",
+          "scan_interval_minutes": "Refresh interval (minutes)",
+          "enable_posts_messages": "Analyze Aula posts & messages (read-only)",
+          "use_onnx_gate": "Enable local ONNX gate",
+          "enabled_gear_rules": "Active timetable gear fallbacks"
+        },
+        "data_description": {
+          "evening_flip_hour": "After this hour (12-22), cards and packing sensors automatically switch focus to the next school day.",
+          "scan_interval_minutes": "How often to poll local Aula entities and reconcile with aula-local-engine (5-120 minutes).",
+          "enable_posts_messages": "Opt-in read-only fetch via aula.api_call (never marks read). Requires the Aula integration's aula.api_call service.",
+          "use_onnx_gate": "Optional local Danish ONNX noise filter. Requires enabling ONNX and installing the model file in the Add-on.",
+          "enabled_gear_rules": "Automatic gear reminders derived from timetable lessons (PE, swimming, outdoor school, library)."
+        }
+      }
+    }
+  },
+  "services": {
+    "refresh": {
+      "name": "Re-analyze Aula locally",
+      "description": "Triggers an immediate local re-analysis of weekly plans, timetables, and posts through aula-local-engine (skole-parser)."
+    },
+    "parse_text": {
+      "name": "Parse Danish school text locally",
+      "description": "Sends arbitrary Danish school text to aula-local-engine and returns structured packing items and parent tasks without cloud AI.",
+      "fields": {
+        "text": {
+          "name": "Text",
+          "description": "Danish school or daycare text to parse locally."
+        },
+        "child": {
+          "name": "Child (optional)",
+          "description": "Child name to attribute extracted items to."
+        },
+        "title": {
+          "name": "Title / subject (optional)",
+          "description": "Optional heading or subject context for the text."
+        },
+        "source": {
+          "name": "Source",
+          "description": "Content source type hint for the parser."
+        },
+        "save_as_note": {
+          "name": "Save to Aula Smart overview",
+          "description": "Persist the note locally and include extracted items in Aula Smart entities."
+        },
+        "note_id": {
+          "name": "Unique note ID (optional)",
+          "description": "Optional stable identifier to replace an existing saved note."
+        }
+      }
+    },
+    "parse_media": {
+      "name": "Parse PDF or paper slip image locally (admin)",
+      "description": "Admin only. Extracts text locally (PDF text layer or Danish Tesseract OCR) from an allowlisted file path and parses it with skole-parser.",
+      "fields": {
+        "file_path": {
+          "name": "Local file path (must be allowlisted in HA)",
+          "description": "Path to a local PDF or image inside Home Assistant allowlist_external_dirs."
+        },
+        "mime_type": {
+          "name": "MIME type (optional)",
+          "description": "Optional MIME type override (auto-detected from filename when omitted)."
+        },
+        "child": {
+          "name": "Child (optional)",
+          "description": "Child name to attribute extracted items to."
+        },
+        "title": {
+          "name": "Title (optional)",
+          "description": "Optional document title (defaults to filename stem)."
+        },
+        "save_as_note": {
+          "name": "Save extracted items to Aula Smart overview",
+          "description": "Persist extracted summary locally and refresh Aula Smart entities."
+        },
+        "note_id": {
+          "name": "Unique note ID (optional)",
+          "description": "Optional stable identifier to replace an existing saved note."
+        }
+      }
+    }
+  }
+}

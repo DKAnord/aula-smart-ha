@@ -1,0 +1,41 @@
+name: "Idé eller ønske til ny funktion"
+description: "Foreslå nye funktioner eller forbedringer til dashboard-kortet, DIY-entiteter, Blueprints, dagtilbud eller nye skoleplatforme."
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Tak for at hjælpe med at gøre **Aula Smart (Local)** endnu bedre!
+        Husk at bruge fiktive navne (fx *Emil* / *Freja*) og ingen rigtige skolenavne eller persondata i eksempler og skærmbilleder.
+  - type: dropdown
+    id: area
+    attributes:
+      label: "Område"
+      options:
+        - Dashboard-kort (custom:aula-smart-card)
+        - DIY-entiteter (sensor / todo / calendar)
+        - Blueprints & notifikationer
+        - Dagtilbud / børnehave / vuggestue
+        - Ny skoleplatform (fx Meebook, Docendo m.fl.)
+        - Andet
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: "Hvilket behov eller problem vil du gerne løse?"
+      placeholder: "Fx: Vi har kun et barn i vuggestue og vil gerne have..."
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: "Dit forslag"
+      description: "Beskriv kort hvordan du forestiller dig, at det skal virke i Home Assistant."
+    validations:
+      required: true
+  - type: textarea
+    id: context
+    attributes:
+      label: "Ekstra kontekst eller anonymiseret eksempel (valgfri)"
+      description: "Indsæt gerne anonymiserede skærmbilleder eller output fra Download diagnostik (kun tællere/versioner, 0 persondata)."

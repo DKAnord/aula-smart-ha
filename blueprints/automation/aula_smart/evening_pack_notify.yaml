@@ -1,0 +1,98 @@
+blueprint:
+  name: "Aula Smart – Aften-pakkepåmindelse"
+  description: >
+    Sender en kort push-notifikation om aftenen til én eller flere mobiler med
+    morgendagens uafkrydsede pakkeliste og åbne forældreopgaver med frist i morgen
+    - helt tavs hvis der intet er på listen.
+  domain: automation
+  source_url: https://github.com/DKAnord/aula-smart-ha/blob/main/blueprints/automation/aula_smart/evening_pack_notify.yaml
+  input:
+    notify_time:
+      name: Tidspunkt
+      description: Klokkeslæt for aften-påmindelsen.
+      default: "19:00:00"
+      selector:
+        time: {}
+    husk_sensor:
+      name: Aula Smart Husk-sensor
+      default: sensor.aula_smart_local_husk
+      selector:
+        entity:
+          domain: sensor
+    tasks_sensor:
+      name: Aula Smart Forældreopgaver-sensor
+      default: sensor.aula_smart_local_foraeldreopgaver
+      selector:
+        entity:
+          domain: sensor
+    notify_devices:
+      name: Mobil-enheder til notifikation
+      description: Vælg én eller flere telefoner (Home Assistant Companion App).
+      selector:
+        device:
+          integration: mobile_app
+          multiple: true
+    dashboard_url:
+      name: Dashboard-sti ved tryk på notifikation (valgfri)
+      description: "Fx /lovelace/skole eller /dashboard-skole/0. Lad feltet stå tomt for standardvisning."
+      default: ""
+      selector:
+        text: {}
+
+mode: single
+
+triggers:
+  - trigger: time
+    at: !input notify_time
+
+actions:
+  - variables:
+      husk_ent: !input husk_sensor
+      tasks_ent: !input tasks_sensor
+      notify_devices: !input notify_devices
+      dash_url_input: !input dashboard_url
+      dash_url: "{{ (dash_url_input or '') | string | trim }}"
+      devices: "{{ [notify_devices] if notify_devices is string else (notify_devices or []) }}"
+      tomorrow: "{{ (now().date() + timedelta(days=1)).isoformat() }}"
+      pack_items: >-
+        {%- set raw_tomorrow = state_attr(husk_ent, 'tomorrow_items') -%}
+        {%- set items = raw_tomorrow if raw_tomorrow else ((state_attr(husk_ent, 'items') or []) | selectattr('date', 'eq', tomorrow) | list) -%}
+        {%- set out = namespace(l=[]) -%}
+        {%- for i in items if not i.get('completed') -%}
+          {%- set out.l = out.l + [(i.get('child') ~ ': ' if i.get('child') else '') ~ i.get('title', '')] -%}
+        {%- endfor -%}
+        {{ out.l }}
+      due_tasks: >-
+        {%- set items = state_attr(tasks_ent, 'items') or [] -%}
+        {%- set out = namespace(l=[]) -%}
+        {%- for i in items if not i.get('completed') and (i.get('deadline') == tomorrow or i.get('date') == tomorrow) -%}
+          {%- set out.l = out.l + [(i.get('child') ~ ': ' if i.get('child') else '') ~ i.get('title', '')] -%}
+        {%- endfor -%}
+        {{ out.l }}
+      notify_message: >-
+        {%- if pack_items %}Pakkeliste: {{ pack_items | join(' · ') }}{% endif -%}
+        {%- if pack_items and due_tasks %} | {% endif -%}
+        {%- if due_tasks %}Forældre: {{ due_tasks | join(' · ') }}{% endif -%}
+      notify_data: >-
+        {%- if dash_url -%}
+          {{ {'tag': 'aula_smart_evening', 'url': dash_url, 'clickAction': dash_url} }}
+        {%- else -%}
+          {{ {'tag': 'aula_smart_evening'} }}
+        {%- endif -%}
+  - condition: template
+    value_template: "{{ (pack_items | count) > 0 or (due_tasks | count) > 0 }}"
+  - repeat:
+      for_each: "{{ devices }}"
+      sequence:
+        - variables:
+            device_name: "{{ device_attr(repeat.item, 'name') }}"
+        - if:
+            - condition: template
+              value_template: "{{ device_name is not none and (device_name | trim) != '' }}"
+          then:
+            - action: "notify.mobile_app_{{ device_name | slugify }}"
+              continue_on_error: true
+              data:
+                title: "🎒 Husk i morgen"
+                message: "{{ notify_message }}"
+                data: "{{ notify_data }}"

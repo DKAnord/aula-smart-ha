@@ -1,0 +1,62 @@
+# Aula Smart (Local) - Vægtablet / Entré-skærm (2 kolonner)
+# ==========================================================
+# Optimeret til iPad, Android-vægtablet eller Nest Hub i liggende format.
+# Venstre kolonne viser børnestatus (inkl. 💤 lur-chip), skoletaske-fremskridt,
+# pakkeliste, fuld Ugeplan-fane og renset Man–Fre skema.
+# Højre kolonne viser åbne forældreopgaver (med 1-kliks MobilePay-kopiering),
+# 🎂 fødselsdage, 🤝 bookede samtaler samt relevante opslag fra Stille Indbakke.
+
+title: Familietavle - Aula
+path: aula-vaegtablet
+icon: mdi:tablet-dashboard
+type: sections
+max_columns: 3
+sections:
+  - type: grid
+    column_span: 2
+    cards:
+      - type: custom:aula-smart-card
+        title: Skole & Institution
+        layout: wall_tablet
+        accent_theme: nordic_pine
+        show_status_strip: true
+        show_sleep_timeline: true
+        show_pack_progress: true
+        show_husk: true
+        show_weekplan_tab: true
+        show_parent_tasks: true
+        show_posts: true
+        show_schedule: true
+        show_birthdays_meetings: true
+        # Skoleseddel-kamera giver ofte mest mening på mobilen - sæt til true hvis ønsket
+        show_slip_scanner: false
+        show_search: true
+        show_completed: true
+        show_refresh_button: true
+        demo_children: 0
+
+  - type: grid
+    column_span: 1
+    cards:
+      - type: heading
+        heading: Kalender & Kontrol
+        heading_style: title
+
+      - type: calendar
+        title: Kommende i skolen
+        initial_view: listWeek
+        entities:
+          - calendar.aula_smart_local_skolekalender
+
+      - type: entities
+        title: Lokal motor
+        show_header_toggle: false
+        entities:
+          - entity: binary_sensor.aula_smart_local_klar_til_skole
+            name: Skoletasker klar
+          - entity: sensor.aula_smart_local_foraeldreopgaver
+            name: Åbne forældreopgaver
+          - entity: sensor.aula_smart_local_motorstatus
+            name: Lokal motorstatus
+          - entity: button.aula_smart_local_opdater_nu
+            name: Genanalyser nu

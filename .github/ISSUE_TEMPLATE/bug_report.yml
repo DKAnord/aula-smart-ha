@@ -1,0 +1,27 @@
+name: "Fejlrapport (Integration / Kort / Blueprint)"
+description: "Rapportér en fejl i Home Assistant-integrationen, Lovelace-kortet eller en Blueprint."
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: "**Privatliv:** Fjern venligst børnenavne, skolenavne, telefonnumre og adresser før du indsender."
+  - type: textarea
+    id: description
+    attributes:
+      label: "Hvad skete der?"
+      description: "Beskriv kort fejlen og hvad du forventede."
+    validations:
+      required: true
+  - type: input
+    id: versions
+    attributes:
+      label: "Versioner (HA Core, Aula Smart, Aula Local Engine, scaarup/aula)"
+      placeholder: "HA 2026.12 · Aula Smart 0.6.0 · Engine 0.1.0 · scaarup/aula 0.1.77"
+    validations:
+      required: true
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: "Download diagnostik / Logs (valgfri)"
+      description: "Indsæt gerne output fra Indstillinger → Enheder og tjenester → Aula Smart (Local) → ⋮ → Download diagnostik (indeholder kun tællere/versioner, 0 persondata)."
+      render: json

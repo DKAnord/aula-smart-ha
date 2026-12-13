@@ -1,0 +1,90 @@
+blueprint:
+  name: "Aula Smart – Push ved relevante opslag (støjfri)"
+  description: >
+    Sender en ren push-notifikation når et nyt relevant opslag eller en ny
+    relevant besked fra Aula indeholder konkrete handlinger - nul spam for rene
+    info-opslag uden handling. Bemærk: Kræver at enable_posts_messages er slået til
+    under Aula Smart (Local)-integrationens indstillinger (Options).
+  domain: automation
+  source_url: https://github.com/DKAnord/aula-smart-ha/blob/main/blueprints/automation/aula_smart/relevant_post_notify.yaml
+  input:
+    posts_sensor:
+      name: Aula Smart Opslag-sensor
+      default: sensor.aula_smart_local_opslag
+      selector:
+        entity:
+          domain: sensor
+    notify_devices:
+      name: Mobil-enheder til notifikation
+      description: Vælg én eller flere telefoner (Home Assistant Companion App).
+      selector:
+        device:
+          integration: mobile_app
+          multiple: true
+
+mode: single
+
+triggers:
+  - trigger: state
+    entity_id: !input posts_sensor
+
+conditions:
+  - condition: template
+    value_template: >-
+      {{ trigger.from_state is not none
+         and trigger.to_state is not none
+         and trigger.from_state.state not in ['unknown', 'unavailable']
+         and trigger.to_state.state not in ['unknown', 'unavailable'] }}
+
+actions:
+  - variables:
+      notify_devices: !input notify_devices
+      devices: "{{ [notify_devices] if notify_devices is string else (notify_devices or []) }}"
+      new_relevant_posts: >-
+        {%- set prev_items = trigger.from_state.attributes.get('items') or [] -%}
+        {%- set curr_items = trigger.to_state.attributes.get('items') or [] -%}
+        {%- set prev_ns = namespace(ids=[]) -%}
+        {%- for p in prev_items -%}
+          {%- set pid = p.get('id') or p.get('title', '') -%}
+          {%- if pid -%}
+            {%- set prev_ns.ids = prev_ns.ids + [pid] -%}
+          {%- endif -%}
+        {%- endfor -%}
+        {%- set out = namespace(l=[]) -%}
+        {%- for i in curr_items if i.get('relevant') == true -%}
+          {%- set iid = i.get('id') or i.get('title', '') -%}
+          {%- if iid and iid not in prev_ns.ids -%}
+            {%- set out.l = out.l + [i] -%}
+          {%- endif -%}
+        {%- endfor -%}
+        {{ out.l }}
+      latest_post: "{{ new_relevant_posts[0] if (new_relevant_posts | count) > 0 else {} }}"
+      post_child: "{{ latest_post.get('child') or '' }}"
+      post_title: "{{ latest_post.get('title') or 'Nyt opslag fra Aula' }}"
+      post_summary: "{{ latest_post.get('summary') or '' }}"
+      extra_count: "{{ (new_relevant_posts | count) - 1 }}"
+      notify_title: >-
+        📢 {{ post_child ~ ' · ' if post_child else '' }}{{ post_title }}
+      notify_message: >-
+        {%- set body = post_summary if post_summary else post_title -%}
+        {%- if (extra_count | int(0)) > 0 -%}
+          {{ body }} (+{{ extra_count | int(0) }} flere)
+        {%- else -%}
+          {{ body }}
+        {%- endif -%}
+  - condition: template
+    value_template: "{{ (new_relevant_posts | count) > 0 }}"
+  - repeat:
+      for_each: "{{ devices }}"
+      sequence:
+        - variables:
+            device_name: "{{ device_attr(repeat.item, 'name') }}"
+        - if:
+            - condition: template
+              value_template: "{{ device_name is not none and (device_name | trim) != '' }}"
+          then:
+            - action: "notify.mobile_app_{{ device_name | slugify }}"
+              continue_on_error: true
+              data:
+                title: "{{ notify_title }}"
+                message: "{{ notify_message }}"

@@ -1,0 +1,79 @@
+name: Validate
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+  schedule:
+    - cron: "0 4 * * 1"
+
+jobs:
+  hacs:
+    name: HACS validation
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hacs/action@1ebf01c408f29afcb6406bd431bc98fd8cbb15aa
+        with:
+          category: integration
+
+  hassfest:
+    name: Hassfest validation
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: home-assistant/actions/hassfest@07f46fd2e19967768b5fd3000f91f857452b767c
+
+  tests-and-privacy:
+    name: Unit tests, JS sync & privacy checks
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install test deps
+        run: pip install aiohttp pyyaml
+      - name: Python syntax, unit tests & card render tests
+        run: |
+          python3 -m compileall -q custom_components/aula_smart
+          make check
+          node tests/test_card_render.mjs
+      - name: Validate manifest key order, hacs.json & version parity
+        run: |
+          python3 - <<'PY'
+          import json
+          import pathlib
+          import re
+
+          m = json.loads(pathlib.Path("custom_components/aula_smart/manifest.json").read_text(encoding="utf-8"))
+          keys = list(m.keys())
+          assert keys[:2] == ["domain", "name"], f"Expected domain, name first: {keys}"
+          assert keys[2:] == sorted(keys[2:]), f"Remaining manifest keys must be sorted: {keys[2:]}"
+
+          h = json.loads(pathlib.Path("hacs.json").read_text(encoding="utf-8"))
+          assert h.get("country") == "DK" and h.get("zip_release") is True and h.get("filename") == "aula_smart.zip"
+          assert "render_readme" not in h, "Deprecated render_readme must not be in hacs.json"
+
+          const_src = pathlib.Path("custom_components/aula_smart/const.py").read_text(encoding="utf-8")
+          const_match = re.search(r'^VERSION\s*=\s*"([^"]+)"', const_src, re.MULTILINE)
+          assert const_match, "VERSION not found in const.py"
+
+          card_src = pathlib.Path("custom_components/aula_smart/frontend/aula-smart-card.js").read_text(encoding="utf-8")
+          card_match = re.search(r'^const CARD_VERSION\s*=\s*"([^"]+)"', card_src, re.MULTILINE)
+          assert card_match, "CARD_VERSION not found in aula-smart-card.js"
+
+          assert m["version"] == const_match.group(1) == card_match.group(1), (
+              f"Version mismatch: manifest={m['version']}, const={const_match.group(1)}, card={card_match.group(1)}"
+          )
+
+          for icon in ("icon.png", "icon@2x.png", "logo.png", "logo@2x.png"):
+              assert pathlib.Path("custom_components/aula_smart/brand", icon).is_file(), f"Missing brand/{icon}"
+          PY
+      - name: No private LAN IPs or local URLs
+        run: |
+          ! git ls-files -z -- ':!.github/workflows/validate.yml' \
+            | xargs -0 grep -IEni "192\.168\.|ntfy\.sh"

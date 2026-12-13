@@ -1,0 +1,49 @@
+# Aula Smart (Local) - Kompakt Daily Driver-sektion
+# ==================================================
+# Klar til at indsætte som én kompakt sektion på din eksisterende forside.
+# Viser kun det vigtigste i hverdagen: børnestatus-chips (inkl. 💤 lur),
+# skoletaske-bar, dagens/næste skoledags huskeliste, vigtigste forældreopgaver,
+# 🎂/🤝 kommende mærkedage og 📷 hurtig skoleseddel-scanning.
+
+type: grid
+cards:
+  - type: heading
+    heading: Skole i dag / i morgen
+    heading_style: title
+
+  - type: custom:aula-smart-card
+    title: Skoletaske & Husk
+    layout: compact
+    accent_theme: ocean_slate
+    show_status_strip: true
+    show_sleep_timeline: true
+    show_pack_progress: true
+    show_husk: true
+    show_weekplan_tab: false
+    show_parent_tasks: true
+    show_posts: false
+    show_schedule: true
+    show_birthdays_meetings: true
+    show_slip_scanner: true
+    show_search: false
+    # Sæt show_completed til false hvis afkrydsede ting skal forsvinde straks
+    show_completed: true
+    show_refresh_button: true
+    demo_children: 0
+
+  # Valgfri status-flise til forsiden (kan fjernes hvis ønsket)
+  - type: horizontal-stack
+    cards:
+      - type: tile
+        entity: binary_sensor.aula_smart_local_klar_til_skole
+        name: Tasker klar
+        icon: mdi:bag-checked
+      - type: tile
+        entity: button.aula_smart_local_opdater_nu
+        name: Opdater Aula
+        icon: mdi:refresh
+        tap_action:
+          action: perform-action
+          perform_action: button.press
+          target:
+            entity_id: button.aula_smart_local_opdater_nu

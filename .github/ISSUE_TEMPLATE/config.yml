@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: "scaarup/aula (Aula-login, MitID & børnesensorer)"
+    url: https://github.com/scaarup/aula/issues
+    about: "Hvis problemet er Aula-login / MitID eller manglende børnesensorer i Home Assistant."
+  - name: "skole-parser (dansk tekst-, dato- & skemaparser)"
+    url: https://github.com/taskero-dk/skole-parser/issues
+    about: "Hvis fejlen drejer sig direkte om selve den åbne skole-parser motor."
+  - name: "Aula Local Engine (Add-on / Docker)"
+    url: https://github.com/DKAnord/aula-local-engine/issues
+    about: "Hvis problemet er Docker-build, OCR eller Add-on-opstart."

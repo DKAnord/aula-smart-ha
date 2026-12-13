@@ -1,0 +1,109 @@
+blueprint:
+  name: "Aula Smart – Tjek-ind / Tjek-ud notifikation (multi-barn & støjfri)"
+  description: >
+    Sender en rolig push-notifikation til én eller flere mobiler, når et af dine børn
+    tjekker ind eller ud i Aula. Understøtter 1–4+ børn i én samlet automatisering,
+    oversætter kode 7 til SFO, viser valgfrit placering/afhentning og filtrerer
+    natlige nulstillinger (Ikke kommet, Ferie/Fri, n/a, unknown, unavailable) fra.
+  domain: automation
+  source_url: https://github.com/DKAnord/aula-smart-ha/blob/main/blueprints/automation/aula_smart/presence_notify.yaml
+  input:
+    child_sensors:
+      name: Aula børnesensorer
+      description: Vælg én eller flere børnesensorer fra Aula-integrationen.
+      selector:
+        entity:
+          domain: sensor
+          multiple: true
+    notify_devices:
+      name: Mobil-enheder til notifikation
+      description: Vælg én eller flere telefoner (Home Assistant Companion App).
+      selector:
+        device:
+          integration: mobile_app
+          multiple: true
+    include_details:
+      name: Medtag placering og afhentning
+      description: Tilføj lokation (location) og hvem barnet går/hentes med (exitWith), når oplysningerne findes.
+      default: true
+      selector:
+        boolean: {}
+
+mode: queued
+max: 10
+
+triggers:
+  - trigger: state
+    entity_id: !input child_sensors
+    not_from:
+      - "unknown"
+      - "unavailable"
+      - "n/a"
+    not_to:
+      - "unknown"
+      - "unavailable"
+      - "n/a"
+      - "Ikke kommet"
+      - "Ferie/Fri"
+
+conditions:
+  - condition: template
+    value_template: >-
+      {{ trigger.from_state is not none
+         and trigger.to_state is not none
+         and trigger.from_state.state != trigger.to_state.state }}
+
+actions:
+  - variables:
+      show_details: !input include_details
+      notify_devices: !input notify_devices
+      devices: "{{ [notify_devices] if notify_devices is string else (notify_devices or []) }}"
+      raw_kid: >-
+        {{ (trigger.to_state.attributes.get('friendly_name')
+            or trigger.entity_id) | string | trim }}
+      kid: >-
+        {%- if raw_kid.startswith('Aula - ') -%}
+          {{ raw_kid[7:] | trim }}
+        {%- elif raw_kid.startswith('Aula – ') -%}
+          {{ raw_kid[7:] | trim }}
+        {%- elif raw_kid.startswith('Aula: ') -%}
+          {{ raw_kid[6:] | trim }}
+        {%- else -%}
+          {{ raw_kid }}
+        {%- endif -%}
+      raw_state: "{{ trigger.to_state.state }}"
+      nice_state: "{{ 'SFO' if raw_state == '7' else raw_state }}"
+      raw_loc: >-
+        {{ (trigger.to_state.attributes.get('location') or '') | string | trim }}
+      loc: >-
+        {{ '' if (raw_loc | lower) in ['n/a', 'none'] else raw_loc }}
+      raw_picked_up_by: >-
+        {{ (trigger.to_state.attributes.get('exitWith')
+            or trigger.to_state.attributes.get('picked_up_by')
+            or '') | string | trim }}
+      picked_up_by: >-
+        {{ '' if (raw_picked_up_by | lower) in ['n/a', 'none'] else raw_picked_up_by }}
+      notify_message: >-
+        {%- set base = kid ~ ' er nu: ' ~ nice_state -%}
+        {%- set parts = [base] -%}
+        {%- if show_details and loc and (loc | lower) != (nice_state | lower) -%}
+          {%- set parts = parts + ['Sted: ' ~ loc] -%}
+        {%- endif -%}
+        {%- if show_details and picked_up_by -%}
+          {%- set parts = parts + ['Med: ' ~ picked_up_by] -%}
+        {%- endif -%}
+        {{ parts | join(' · ') }}
+  - repeat:
+      for_each: "{{ devices }}"
+      sequence:
+        - variables:
+            device_name: "{{ device_attr(repeat.item, 'name') }}"
+        - if:
+            - condition: template
+              value_template: "{{ device_name is not none and (device_name | trim) != '' }}"
+          then:
+            - action: "notify.mobile_app_{{ device_name | slugify }}"
+              continue_on_error: true
+              data:
+                title: "Aula · {{ kid }}"
+                message: "{{ notify_message }}"

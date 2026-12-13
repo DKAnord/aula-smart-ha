@@ -1,0 +1,78 @@
+blueprint:
+  name: "Aula Smart – Push ved nye forældreopgaver"
+  description: >
+    Sender en lokal push-notifikation til én eller flere mobiler, når skole-parser
+    finder en ny forældreopgave (betaling, svarfrist, samtykke eller forældremøde).
+    Sammenligner opgave-ID'er så genåbning/afkrydsning ikke udløser falske alarmer,
+    ignorerer opstarts-overgange og bruger nul AI-kald.
+  domain: automation
+  source_url: https://github.com/DKAnord/aula-smart-ha/blob/main/blueprints/automation/aula_smart/new_weekplan_notify.yaml
+  input:
+    tasks_sensor:
+      name: Aula Smart Forældreopgaver-sensor
+      default: sensor.aula_smart_local_foraeldreopgaver
+      selector:
+        entity:
+          domain: sensor
+    notify_devices:
+      name: Mobil-enheder til notifikation
+      description: Vælg én eller flere telefoner (Home Assistant Companion App).
+      selector:
+        device:
+          integration: mobile_app
+          multiple: true
+
+mode: single
+
+triggers:
+  - trigger: state
+    entity_id: !input tasks_sensor
+
+conditions:
+  - condition: template
+    value_template: >-
+      {{ trigger.from_state is not none
+         and trigger.to_state is not none
+         and trigger.from_state.state not in ['unknown', 'unavailable']
+         and trigger.to_state.state not in ['unknown', 'unavailable'] }}
+
+actions:
+  - variables:
+      notify_devices: !input notify_devices
+      devices: "{{ [notify_devices] if notify_devices is string else (notify_devices or []) }}"
+      new_titles: >-
+        {%- set prev_items = trigger.from_state.attributes.get('items') or [] -%}
+        {%- set curr_items = trigger.to_state.attributes.get('items') or [] -%}
+        {%- set prev_ns = namespace(ids=[]) -%}
+        {%- for p in prev_items -%}
+          {%- set pid = p.get('id') or p.get('title', '') -%}
+          {%- if pid -%}
+            {%- set prev_ns.ids = prev_ns.ids + [pid] -%}
+          {%- endif -%}
+        {%- endfor -%}
+        {%- set out = namespace(l=[]) -%}
+        {%- for i in curr_items if not i.get('completed') -%}
+          {%- set iid = i.get('id') or i.get('title', '') -%}
+          {%- if iid and iid not in prev_ns.ids -%}
+            {%- set prefix = i.get('child') ~ ': ' if i.get('child') else '' -%}
+            {%- set suffix = ' (frist ' ~ i.get('deadline') ~ ')' if i.get('deadline') else '' -%}
+            {%- set out.l = out.l + [prefix ~ i.get('title', '') ~ suffix] -%}
+          {%- endif -%}
+        {%- endfor -%}
+        {{ out.l }}
+  - condition: template
+    value_template: "{{ (new_titles | count) > 0 }}"
+  - repeat:
+      for_each: "{{ devices }}"
+      sequence:
+        - variables:
+            device_name: "{{ device_attr(repeat.item, 'name') }}"
+        - if:
+            - condition: template
+              value_template: "{{ device_name is not none and (device_name | trim) != '' }}"
+          then:
+            - action: "notify.mobile_app_{{ device_name | slugify }}"
+              continue_on_error: true
+              data:
+                title: "📝 Ny forældreopgave fra Aula"
+                message: "{{ new_titles[:3] | join(' · ') }}"

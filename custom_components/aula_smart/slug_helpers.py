@@ -1,0 +1,240 @@
+"""Danish/Unicode HA-aligned ASCII folding and child/calendar matching helpers."""
+
+from __future__ import annotations
+
+import re
+from typing import Any
+import unicodedata
+from urllib.parse import urlsplit
+
+from .const import (
+    CONF_CHILD_CALENDAR,
+    CONF_CHILD_INSTITUTION_TYPE,
+    CONF_CHILD_NAME,
+    CONF_CHILD_SENSOR,
+)
+
+_VALID_HOST_RE = re.compile(r"^[a-z0-9._:-]+$", re.IGNORECASE)
+
+_PRIMARY_FOLD = str.maketrans({
+    "æ": "ae",
+    "ø": "o",
+    "å": "a",
+    "ß": "ss",
+    "ð": "d",
+    "þ": "th",
+    "ł": "l",
+})
+_ALT_FOLD = str.maketrans({
+    "æ": "ae",
+    "ø": "oe",
+    "å": "aa",
+    "ß": "ss",
+    "ð": "d",
+    "þ": "th",
+    "ł": "l",
+})
+_NON_ALNUM_RE = re.compile(r"[^a-z0-9]+")
+_EXCLUDED_CAL_PARTS = ("samtaler", "fodselsdag", "fødselsdag", "ugeplan")
+
+
+def _strip_combining(text: str) -> str:
+    return "".join(
+        ch for ch in unicodedata.normalize("NFKD", text) if unicodedata.category(ch) != "Mn"
+    )
+
+
+def fold_danish_ascii(text: str) -> str:
+    """Fold Danish and accented characters into HA-slugify-aligned ASCII."""
+    return _strip_combining(text.lower().translate(_PRIMARY_FOLD))
+
+
+def _fold_danish_alt(text: str) -> str:
+    """Fold Danish characters using traditional ø->oe / å->aa transliteration."""
+    return _strip_combining(text.lower().translate(_ALT_FOLD))
+
+
+def slugify_child(name: str) -> str:
+    """Convert a child name into an HA-aligned ASCII slug (æ->ae, ø->o, å->a)."""
+    return _NON_ALNUM_RE.sub("_", fold_danish_ascii(name)).strip("_")
+
+
+def child_slug_variants(name: str) -> tuple[str, ...]:
+    """Return distinct ASCII slug variants for matching Danish names in entity IDs."""
+    primary = slugify_child(name)
+    alt = _NON_ALNUM_RE.sub("_", _fold_danish_alt(name)).strip("_")
+    variants: list[str] = []
+    for cand in (primary, alt):
+        if cand and cand not in variants:
+            variants.append(cand)
+    return tuple(variants)
+
+
+def _has_boundary_token(haystack_slug: str, needle_slug: str) -> bool:
+    """Return True when needle_slug appears on underscore/string boundaries."""
+    if not haystack_slug or not needle_slug:
+        return False
+    return bool(re.search(rf"(?:^|_){re.escape(needle_slug)}(?:$|_)", haystack_slug))
+
+
+def match_configured_child(hint: str, configured: list[str]) -> str | None:
+    """Match hint against configured child names (exact first, then longest boundary)."""
+    raw = hint.strip()
+    if not raw or not configured:
+        return None
+    raw_low = raw.lower()
+    hint_slug = slugify_child(raw)
+    hint_alt = _NON_ALNUM_RE.sub("_", _fold_danish_alt(raw)).strip("_")
+
+    # 1. Exact match (raw or folded slug) takes priority over any partial match.
+    for name in configured:
+        variants = child_slug_variants(name)
+        if name.strip().lower() == raw_low or (
+            hint_slug and hint_slug in variants
+        ) or (hint_alt and hint_alt in variants):
+            return name
+
+    # 2. Longest boundary-aware token/phrase match prevents Bo/Bodil & Ida/Frida collisions.
+    best: tuple[int, str] | None = None
+    for name in configured:
+        for variant in child_slug_variants(name):
+            if _has_boundary_token(hint_slug, variant) or _has_boundary_token(hint_alt, variant):
+                score = len(variant)
+                if best is None or score > best[0]:
+                    best = (score, name)
+    return best[1] if best is not None else None
+
+
+def match_child_name(hint: str, configured: list[str], fallback: str = "") -> str:
+    """Resolve hint to a configured child name, falling back cleanly."""
+    matched = match_configured_child(hint, configured)
+    if matched is not None:
+        return matched
+    if fallback:
+        return fallback
+    raw = hint.strip()
+    return raw.capitalize() if raw else ""
+
+
+def match_calendar_for_child(short_name: str, calendars: list[str]) -> str:
+    """Find best matching Aula integration timetable calendar entity for a child."""
+    variants = child_slug_variants(short_name)
+    if not variants:
+        return ""
+    eligible: list[tuple[str, str]] = []
+    for cal in calendars:
+        raw_slug = cal.split(".")[-1].lower()
+        if any(ex in raw_slug for ex in _EXCLUDED_CAL_PARTS):
+            continue
+        eligible.append((cal, slugify_child(raw_slug)))
+
+    for prefix in ("skoleskema_", "skema_", "aula_", ""):
+        best_cal = ""
+        best_len = -1
+        for cal, cal_slug in eligible:
+            for variant in variants:
+                pat = f"{prefix}{variant}"
+                if _has_boundary_token(cal_slug, pat) and len(pat) > best_len:
+                    best_cal, best_len = cal, len(pat)
+        if best_cal:
+            return best_cal
+    return ""
+
+
+def iter_unique_child_names(children_cfg: list[dict[str, Any]]) -> list[str]:
+    """Return unique configured child names deduplicated by HA-aligned child slug."""
+    names: list[str] = []
+    seen: set[str] = set()
+    for child in children_cfg:
+        if not isinstance(child, dict):
+            continue
+        name = str(child.get(CONF_CHILD_NAME) or "").strip()
+        if not name:
+            continue
+        key = slugify_child(name) or name.lower()
+        if key not in seen:
+            seen.add(key)
+            names.append(name)
+    return names
+
+
+def validate_engine_url(raw: Any) -> str | None:
+    """Validate and normalize engine_url (http/https, valid host, no userinfo/query/fragment)."""
+    if not isinstance(raw, str):
+        return None
+    text = raw.strip().rstrip("/")
+    if not text or any(ch.isspace() for ch in text):
+        return None
+    try:
+        parsed = urlsplit(text)
+        port = parsed.port
+    except ValueError:
+        return None
+    scheme = parsed.scheme.lower()
+    if scheme not in ("http", "https"):
+        return None
+    if parsed.username is not None or parsed.password is not None or "@" in parsed.netloc:
+        return None
+    if parsed.query or parsed.fragment:
+        return None
+    host = (parsed.hostname or "").strip().lower()
+    if not host or not _VALID_HOST_RE.fullmatch(host):
+        return None
+    if port is not None and not (1 <= port <= 65535):
+        return None
+    netloc = f"[{host}]" if ":" in host else host
+    if port is not None:
+        netloc = f"{netloc}:{port}"
+    path = parsed.path.rstrip("/")
+    return f"{scheme}://{netloc}{path}"
+
+
+def build_children_from_sensors(
+    selected_sensors: list[str],
+    discovered: list[dict[str, str]],
+    existing: list[dict[str, Any]] | None = None,
+) -> list[dict[str, str]]:
+    """Build normalized child config entries from selected sensor entity IDs."""
+    by_discovered = {c[CONF_CHILD_SENSOR]: c for c in discovered if c.get(CONF_CHILD_SENSOR)}
+    by_existing = {
+        str(c[CONF_CHILD_SENSOR]): c
+        for c in (existing or [])
+        if isinstance(c, dict) and c.get(CONF_CHILD_SENSOR)
+    }
+    children: list[dict[str, str]] = []
+    seen_sensors: set[str] = set()
+    for raw_sid in selected_sensors:
+        sensor_id = str(raw_sid).strip()
+        if not sensor_id or sensor_id in seen_sensors:
+            continue
+        seen_sensors.add(sensor_id)
+        if sensor_id in by_discovered:
+            entry = dict(by_discovered[sensor_id])
+            prev = by_existing.get(sensor_id)
+            if prev and not entry.get(CONF_CHILD_CALENDAR) and prev.get(CONF_CHILD_CALENDAR):
+                entry[CONF_CHILD_CALENDAR] = str(prev[CONF_CHILD_CALENDAR])
+            children.append(entry)
+        elif sensor_id in by_existing:
+            prev = by_existing[sensor_id]
+            children.append(
+                {
+                    CONF_CHILD_NAME: str(prev.get(CONF_CHILD_NAME) or "").strip()
+                    or sensor_id.split(".")[-1].split("_")[-1].capitalize(),
+                    CONF_CHILD_SENSOR: sensor_id,
+                    CONF_CHILD_CALENDAR: str(prev.get(CONF_CHILD_CALENDAR) or ""),
+                    CONF_CHILD_INSTITUTION_TYPE: str(
+                        prev.get(CONF_CHILD_INSTITUTION_TYPE) or "school"
+                    ),
+                }
+            )
+        else:
+            name = sensor_id.split(".")[-1].split("_")[-1].capitalize()
+            children.append(
+                {
+                    CONF_CHILD_NAME: name,
+                    CONF_CHILD_SENSOR: sensor_id,
+                    CONF_CHILD_CALENDAR: "",
+                    CONF_CHILD_INSTITUTION_TYPE: "school",
+                }
+            )
+    return children
