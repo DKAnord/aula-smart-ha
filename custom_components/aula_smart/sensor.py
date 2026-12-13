@@ -69,6 +69,22 @@ def _active_list(coordinator: AulaSmartCoordinator, key: str) -> list[dict[str, 
 
 class _BaseAulaSensor(CoordinatorEntity[AulaSmartCoordinator], SensorEntity):
     _attr_has_entity_name = True
+    _unrecorded_attributes = frozenset(
+        {
+            "updated",
+            "elapsed_ms",
+            "items",
+            "today_items",
+            "tomorrow_items",
+            "active_day_items",
+            "active_items",
+            "children",
+            "children_status",
+            "today_lessons",
+            "tomorrow_lessons",
+            "active_lessons",
+        }
+    )
 
     def __init__(self, coordinator: AulaSmartCoordinator, entry: ConfigEntry) -> None:
         super().__init__(coordinator)

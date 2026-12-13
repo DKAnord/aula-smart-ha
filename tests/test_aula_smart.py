@@ -619,7 +619,7 @@ class TestCollectorAndEntities(unittest.TestCase):
 
     def test_platforms_include_binary_sensor_and_button(self) -> None:
         manifest = json.loads((COMP_DIR / "manifest.json").read_text("utf-8"))
-        self.assertEqual(self.const_mod.VERSION, "0.6.1")
+        self.assertEqual(self.const_mod.VERSION, "0.6.2")
         self.assertEqual(manifest["version"], self.const_mod.VERSION)
         for platform in ("sensor", "todo", "calendar", "binary_sensor", "button"):
             self.assertIn(platform, self.const_mod.PLATFORMS)
@@ -3854,6 +3854,23 @@ class TestDaycareMultiChildAndFeedbackFlow(unittest.TestCase):
         asyncio.run(sensor_mod.async_setup_entry(hass, entry, lambda ents: added.extend(ents)))
         self.assertEqual(len(added), 1)
         self.assertEqual(type(added[0]).__name__, "AulaEngineStatusSensor")
+        unrec = getattr(added[0], "_unrecorded_attributes", frozenset())
+        self.assertIn("updated", unrec)
+        self.assertIn("items", unrec)
+        self.assertIn("active_lessons", unrec)
+
+        # Childless shared-post duplicates fold away when a child-specific item matches (date, title)
+        storage_mod = _load_submodule("storage_helpers")
+        deduped = storage_mod.dedupe_childless_duplicates(
+            [
+                {"id": "c1", "child": "Emil", "date": "2026-12-14", "title": "Besøg i kirke"},
+                {"id": "p1", "child": "", "date": "2026-12-14", "title": "Besøg i kirke."},
+                {"id": "c2", "child": "Alma", "date": "2026-12-17", "title": "Biblioteksbøger"},
+                {"id": "c3", "child": "Emil", "date": "2026-12-17", "title": "Biblioteksbøger"},
+                {"id": "p2", "child": "", "date": "2026-12-18", "title": "Fælles juleafslutning"},
+            ]
+        )
+        self.assertEqual([d["id"] for d in deduped], ["c1", "c2", "c3", "p2"])
 
 
 if __name__ == "__main__":

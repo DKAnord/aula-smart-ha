@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.6.2 - Recorder-hygiejne (`_unrecorded_attributes`) & dublet-dedup for fælles opslag
+
+- **Recorder-hygiejne (`sensor.py`):** Udelukker `updated`, `elapsed_ms` og store liste-/skema-attributter via `_unrecorded_attributes` på alle sensorer, så Home Assistants Recorder-database undgår tusindvis af overflødige skriveoperationer (UI, kort og templates ser stadig 100 % af attributterne live).
+- **Dublet-dedup for fælles opslag (`storage_helpers.py`):** Når et fælles opslag uden barnenavn (`child: ""`) matcher samme dato og titel som et allerede kendt barn-specifikt punkt, foldes den barnløse dublet væk på tværs af `sensor`, `todo`, `calendar` og `binary_sensor`.
+
 ## 0.6.1 - Lokal `ai_task`-hærdning (tomme opslagsdage, emne-kontekst og klokkeslæt)
 
 - **Lokal `ai_task` (`ai_task.aula_smart_local_lokal_skole_parser`):**

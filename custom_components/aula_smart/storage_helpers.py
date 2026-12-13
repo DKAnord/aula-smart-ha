@@ -13,6 +13,36 @@ from .sensor_helpers import merge_children_status
 _PARENT_TYPES = frozenset({"betaling", "svarfrist", "samtale", "moede", "tilmelding"})
 
 
+def _norm_dedupe_title(raw: Any) -> str:
+    return " ".join(str(raw or "").strip().lower().rstrip(".…!").split())
+
+
+def dedupe_childless_duplicates(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Drop childless (child='') duplicates that match a child-specific item on the same date & title."""
+    if len(items) < 2:
+        return items
+    child_keys: set[tuple[str, str]] = set()
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        if str(item.get("child") or "").strip():
+            due = str(item.get("date") or item.get("deadline") or "").strip()[:10]
+            title = _norm_dedupe_title(item.get("title"))
+            if due and title:
+                child_keys.add((due, title))
+    if not child_keys:
+        return items
+    out: list[dict[str, Any]] = []
+    for item in items:
+        if isinstance(item, dict) and not str(item.get("child") or "").strip():
+            due = str(item.get("date") or item.get("deadline") or "").strip()[:10]
+            title = _norm_dedupe_title(item.get("title"))
+            if (due, title) in child_keys:
+                continue
+        out.append(item)
+    return out
+
+
 def merge_manual_actions(
     base_data: dict[str, Any], manual_actions: list[dict[str, Any]] | None
 ) -> dict[str, Any]:
@@ -53,6 +83,9 @@ def with_live_snapshot(
     }
     return {
         **merged,
+        "actions": dedupe_childless_duplicates(list(merged.get("actions") or [])),
+        "husk": dedupe_childless_duplicates(list(merged.get("husk") or [])),
+        "parentTasks": dedupe_childless_duplicates(list(merged.get("parentTasks") or [])),
         "children_status": merge_children_status(
             snapshot.get("children_status") or [], base_data.get("children") or []
         ),
