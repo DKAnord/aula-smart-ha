@@ -138,8 +138,8 @@ assert.equal(
   "dist/aula-smart-card.js must be byte-identical to custom_components/aula_smart/frontend/aula-smart-card.js",
 );
 assert.ok(
-  srcBuf.toString("utf8").includes('const CARD_VERSION = "0.6.2";'),
-  "CARD_VERSION must be bumped to 0.6.2",
+  srcBuf.toString("utf8").includes('const CARD_VERSION = "0.6.3";'),
+  "CARD_VERSION must be bumped to 0.6.3",
 );
 
 const { CardClass, customCards } = loadCardClass();

@@ -26,7 +26,9 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from homeassistant.util import dt as dt_util
 
 from .const import (
+    CONF_ENABLED_GEAR_RULES,
     CONF_USE_ONNX_GATE,
+    DEFAULT_GEAR_RULES,
     DOMAIN,
     MAX_MEDIA_FILE_BYTES,
     VERSION,
@@ -46,10 +48,63 @@ _DELIMITED_LABELED_RE = re.compile(
     re.DOTALL,
 )
 _SUBJECT_LINE_RE = re.compile(r"(?im)\b(?:emne|subject|titel)\s*:\s*([^\n\"]+)")
+_CHILD_SECTION_RE = re.compile(r"(?m)^===\s*([^=\n]{1,60}?)\s*===\s*$")
+_FLAT_WEEKDAY_BREAK_RE = re.compile(
+    r"(?<!\n)[ \t]+(?=(?:Mandag|Tirsdag|Onsdag|Torsdag|Fredag|Lørdag|Søndag)(?:\s+\d{1,2}/\d{1,2}\b|\s*:))"
+)
+_FLAT_HEADING_BREAK_RE = re.compile(
+    r"(?<!\n)[ \t]+(?=(?:Generelt\s+om\s+ugen|Til\s+kalenderen|Samlet\s+for\s+ugen|Uge\s+\d{1,2}\b))"
+)
+_FLAT_DATE_BULLET_BREAK_RE = re.compile(r"(?<!\n)[ \t]+(?=\d{1,2}/\d{1,2}\s*:)")
+_FLAT_TIMESLOT_BREAK_RE = re.compile(
+    r"(?<!\n)[ \t]+(?=\d{2}[:.]\d{2}\s*[-–]\s*\d{2}[:.]\d{2}\b)"
+)
 _TIME_RANGE_RE = re.compile(r"\b(\d{1,2}[:.]\d{2})\s*[-–]\s*(\d{1,2}[:.]\d{2})\b")
 _SINGLE_TIME_RE = re.compile(r"\b(\d{1,2}[:.]\d{2})\b")
 
 _PACKING_TYPES = frozenset({"pak", "madpakke", "tøj", "udstyr", "bibliotek", "tur"})
+
+
+def restore_flattened_linebreaks(text: str) -> str:
+    """Restore structural line breaks when a caller flattened HTML into one line.
+
+    Some companion integrations strip HTML tags and collapse whitespace before
+    calling ``ai_task.generate_data``, turning Danish weekplans into a single
+    line. Re-inserting newlines before weekday headings, dated bullets, and
+    lesson time ranges restores clean sentence boundaries for ``skole-parser``.
+    """
+    raw = (text or "").strip()
+    if len(raw) <= 120 or raw.count("\n") >= max(2, len(raw) // 300):
+        return raw
+    out = _FLAT_HEADING_BREAK_RE.sub("\n", raw)
+    out = _FLAT_WEEKDAY_BREAK_RE.sub("\n", out)
+    out = _FLAT_DATE_BULLET_BREAK_RE.sub("\n", out)
+    out = _FLAT_TIMESLOT_BREAK_RE.sub("\n", out)
+    return out
+
+
+def extract_child_sections(instructions: str) -> list[tuple[str | None, str, str | None]]:
+    """Split multi-child ``=== Name ===`` prompts into per-child source blocks."""
+    raw = (instructions or "").strip()
+    if not raw:
+        return []
+    matches = list(_CHILD_SECTION_RE.finditer(raw))
+    if not matches:
+        text, subj = extract_source_text(raw)
+        return [(None, text, subj)] if text else []
+
+    sections: list[tuple[str | None, str, str | None]] = []
+    for idx, match in enumerate(matches):
+        child_name = match.group(1).strip()
+        start = match.end()
+        end = matches[idx + 1].start() if idx + 1 < len(matches) else len(raw)
+        chunk = raw[start:end].strip()
+        if not chunk:
+            continue
+        text, subj = extract_source_text(chunk)
+        if text:
+            sections.append((child_name or None, text, subj))
+    return sections
 
 
 def extract_source_text(instructions: str) -> tuple[str, str | None]:
@@ -243,18 +298,26 @@ def _format_handling_line(
 ) -> str:
     """Build a concise actionable summary string for notifications/packing."""
     ordered = [*husk, *parent_tasks] or list(actions)
+    children_present = {
+        str(item.get("child") or "").strip()
+        for item in ordered
+        if str(item.get("child") or "").strip()
+    }
+    include_child = len(children_present) > 1
     titles: list[str] = []
     seen: set[str] = set()
     for item in ordered:
         title = str(item.get("title") or "").strip()
         if not title:
             continue
-        key = title.lower()
+        child = str(item.get("child") or "").strip()
+        label = f"{child}: {title}" if (include_child and child) else title
+        key = label.lower()
         if key in seen:
             continue
         seen.add(key)
-        titles.append(title)
-        if len(titles) >= 4:
+        titles.append(label)
+        if len(titles) >= 6:
             break
     return ", ".join(titles)
 
@@ -446,7 +509,9 @@ class AulaLocalAITaskEntity(
                     instructions = content
                     break
 
-        source_text, subject_hint = extract_source_text(instructions)
+        sections = extract_child_sections(instructions)
+        source_text = "\n\n".join(sec_text for _, sec_text, _ in sections)
+        subject_hint = next((subj for _, _, subj in sections if subj), None)
         actions: list[dict[str, Any]] = []
         husk: list[dict[str, Any]] = []
         parent_tasks: list[dict[str, Any]] = []
@@ -454,6 +519,7 @@ class AulaLocalAITaskEntity(
         is_weekplan = bool(
             re.search(r"\b(?:ugeplan|ugeoverblik|weekly\s+plan)\b", instructions, re.I)
         )
+        wants_next_week = False
         parse_today_iso = today_iso
         if is_weekplan:
             today_date = date.fromisoformat(today_iso)
@@ -470,26 +536,82 @@ class AulaLocalAITaskEntity(
                     today_date + timedelta(days=days_to_monday)
                 ).isoformat()
         try:
-            if source_text:
-                combined_text = (
-                    f"{subject_hint}\n\n{source_text}"
-                    if subject_hint and subject_hint.lower() not in source_text.lower()
-                    else source_text
+            reconcile_fn = getattr(self.coordinator.client, "async_reconcile", None)
+            if is_weekplan and sections and callable(reconcile_fn):
+                week_key = "naeste_uge" if wants_next_week else "denne_uge"
+                gear_rules = list(
+                    self.coordinator._opt(CONF_ENABLED_GEAR_RULES, DEFAULT_GEAR_RULES)
+                    or DEFAULT_GEAR_RULES
                 )
-                payload: dict[str, Any] = {
-                    "text": combined_text,
-                    "today": parse_today_iso,
-                    "source": "prose" if is_weekplan else "post",
-                    "useOnnxGate": use_onnx,
-                }
-                if not is_weekplan:
-                    payload["publishedDateIso"] = today_iso
-                if subject_hint:
-                    payload["subjectHint"] = subject_hint
-                parsed = await self.coordinator.client.async_parse_text(payload)
-                actions.extend(parsed.get("actions") or [])
-                husk.extend(parsed.get("husk") or [])
-                parent_tasks.extend(parsed.get("parentTasks") or [])
+                children_payload: list[dict[str, Any]] = []
+                for idx, (child_name, sec_text, _sec_subj) in enumerate(sections):
+                    normalized_text = restore_flattened_linebreaks(sec_text)
+                    children_payload.append(
+                        {
+                            "name": child_name or f"Barn {idx + 1}",
+                            "institutionType": "school",
+                            "enabledGearRules": gear_rules,
+                            "weekPlans": [
+                                {
+                                    "weekKey": week_key,
+                                    "text": normalized_text,
+                                }
+                            ],
+                        }
+                    )
+                reconciled = await reconcile_fn(
+                    {
+                        "today": today_iso if wants_next_week else parse_today_iso,
+                        "useOnnxGate": use_onnx,
+                        "children": children_payload,
+                    }
+                )
+                strip_synthetic = len(sections) == 1 and not sections[0][0]
+                for bucket, key in (
+                    (actions, "actions"),
+                    (husk, "husk"),
+                    (parent_tasks, "parentTasks"),
+                ):
+                    for item in reconciled.get(key) or []:
+                        if isinstance(item, dict):
+                            if strip_synthetic and item.get("child") == "Barn 1":
+                                item = {**item, "child": ""}
+                            bucket.append(item)
+            else:
+                for child_name, sec_text, sec_subj in sections:
+                    normalized_text = (
+                        restore_flattened_linebreaks(sec_text)
+                        if is_weekplan
+                        else sec_text
+                    )
+                    combined_text = (
+                        f"{sec_subj}\n\n{normalized_text}"
+                        if sec_subj and sec_subj.lower() not in normalized_text.lower()
+                        else normalized_text
+                    )
+                    payload: dict[str, Any] = {
+                        "text": combined_text,
+                        "today": parse_today_iso,
+                        "source": "prose" if is_weekplan else "post",
+                        "useOnnxGate": use_onnx,
+                    }
+                    if child_name:
+                        payload["child"] = child_name
+                    if not is_weekplan:
+                        payload["publishedDateIso"] = today_iso
+                    if sec_subj:
+                        payload["subjectHint"] = sec_subj
+                    parsed = await self.coordinator.client.async_parse_text(payload)
+                    for bucket, key in (
+                        (actions, "actions"),
+                        (husk, "husk"),
+                        (parent_tasks, "parentTasks"),
+                    ):
+                        for item in parsed.get(key) or []:
+                            if isinstance(item, dict):
+                                if child_name and not item.get("child"):
+                                    item = {**item, "child": child_name}
+                                bucket.append(item)
 
             for attachment in getattr(task, "attachments", None) or []:
                 att_path = getattr(attachment, "path", None)

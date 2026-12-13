@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.6.3 - Lokal `ai_task` ugeoverblik-opgradering (flerbørns-sektioner, linjeskift & `/v1/reconcile`-udstyrsregler)
+
+- **Lokal `ai_task` (`ai_task.aula_smart_local_lokal_skole_parser`):**
+  - Opdeler flerbørns-prompter med `=== <Barn> ===`-sektioner pr. barn og bevarer barnenavn i både `tekst`/`resume` og `husk`-feltet.
+  - Gendanner strukturelle linjeskift før ugedags-overskrifter, dato-punkter og lektionstider, når eksterne integrationer sender fladgjort HTML-ugeplanstekst.
+  - Router ugeplan-/ugeoverblik-kald via `/v1/reconcile`, så `ai_task`-brugere (fx `phome_aula.ugens_overblik`) automatisk får fulde lokale udstyrsregler med (`Husk idrætstøj`, `Husk biblioteksbøger`, `Husk svømmetøj` m.fl.).
+
 ## 0.6.2 - Recorder-hygiejne (`_unrecorded_attributes`) & dublet-dedup for fælles opslag
 
 - **Recorder-hygiejne (`sensor.py`):** Udelukker `updated`, `elapsed_ms` og store liste-/skema-attributter via `_unrecorded_attributes` på alle sensorer, så Home Assistants Recorder-database undgår tusindvis af overflødige skriveoperationer (UI, kort og templates ser stadig 100 % af attributterne live).

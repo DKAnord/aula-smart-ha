@@ -619,7 +619,7 @@ class TestCollectorAndEntities(unittest.TestCase):
 
     def test_platforms_include_binary_sensor_and_button(self) -> None:
         manifest = json.loads((COMP_DIR / "manifest.json").read_text("utf-8"))
-        self.assertEqual(self.const_mod.VERSION, "0.6.2")
+        self.assertEqual(self.const_mod.VERSION, "0.6.3")
         self.assertEqual(manifest["version"], self.const_mod.VERSION)
         for platform in ("sensor", "todo", "calendar", "binary_sensor", "button"):
             self.assertIn(platform, self.const_mod.PLATFORMS)
@@ -3616,6 +3616,25 @@ class TestDaycareMultiChildAndFeedbackFlow(unittest.TestCase):
         self.assertEqual(empty_delim_text, "")
         self.assertIsNone(empty_delim_subj)
 
+        # Multi-child === Name === sections and flattened-HTML line-break restoration
+        flat_uge = (
+            "Du skriver et kort ugeoverblik.\n\n"
+            "=== Emil ===\n"
+            "Ugeplan: <<<AULA Uge 51 Mandag 14/12 08:00-08:45 Idræt Husk idrætstøj "
+            "Tirsdag 15/12 08:45-09:30 Dansk Onsdag 16/12 10:00-10:45 Matematik "
+            "Torsdag 17/12 10:00-11:45 Bibliotek Husk biblioteksbøger AULA>>>\n"
+            "Opgaver: <<<AULA (ingen) AULA>>>\n\n"
+            "=== Alma ===\n"
+            "Ugeplan: <<<AULA Uge 51 Torsdag 17/12 10:00-11:45 Børnehaveklassen bibliotek AULA>>>\n\n"
+            "Tekst mellem <<<AULA og AULA>>> er rå data."
+        )
+        sections = ai_mod.extract_child_sections(flat_uge)
+        self.assertEqual([s[0] for s in sections], ["Emil", "Alma"])
+        restored = ai_mod.restore_flattened_linebreaks(sections[0][1])
+        self.assertIn("\nMandag 14/12", restored)
+        self.assertIn("\n08:00-08:45 Idræt", restored)
+        self.assertIn("\nTorsdag 17/12", restored)
+
         calls: list[tuple[str, dict[str, Any]]] = []
 
         class _FakeClient:
@@ -3769,6 +3788,43 @@ class TestDaycareMultiChildAndFeedbackFlow(unittest.TestCase):
             self.assertEqual(res_empty_resume.data["husk"], "")
             self.assertNotIn("forældrene skal huske", res_empty_resume.data["tekst"])
             self.assertIn("ingen nye opslag", res_empty_resume.data["tekst"].lower())
+
+            # Multi-child weekplan prompt routes through async_reconcile for full gear rules
+            reconcile_payloads: list[dict[str, Any]] = []
+
+            async def _fake_reconcile(payload: dict[str, Any]) -> dict[str, Any]:
+                reconcile_payloads.append(payload)
+                return {
+                    "ok": True,
+                    "actions": [
+                        {"id": "w1", "child": "Emil", "date": "2026-12-14", "title": "Husk idrætstøj (fra ugeplan)", "type": "husk", "stream": "kid_packing"},
+                        {"id": "w2", "child": "Alma", "date": "2026-12-17", "title": "Husk biblioteksbøger (fra ugeplan)", "type": "husk", "stream": "kid_packing"},
+                    ],
+                    "husk": [
+                        {"id": "w1", "child": "Emil", "date": "2026-12-14", "title": "Husk idrætstøj (fra ugeplan)", "type": "husk", "stream": "kid_packing"},
+                        {"id": "w2", "child": "Alma", "date": "2026-12-17", "title": "Husk biblioteksbøger (fra ugeplan)", "type": "husk", "stream": "kid_packing"},
+                    ],
+                    "parentTasks": [],
+                }
+
+            coord.client.async_reconcile = _fake_reconcile
+            res_uge = asyncio.run(
+                entity._async_generate_data(
+                    ha_ai_task.GenDataTask(
+                        instructions=(
+                            "Du skriver et kort ugeoverblik for den kommende uge.\n\n"
+                            "=== Emil ===\nUgeplan: <<<AULA Uge 51 Mandag 14/12 08:00-08:45 Idræt AULA>>>\n\n"
+                            "=== Alma ===\nUgeplan: <<<AULA Uge 51 Torsdag 17/12 10:00-11:45 Bibliotek AULA>>>"
+                        ),
+                        structure=resume_struct,
+                    ),
+                    ha_conv.ChatLog(conversation_id="c-uge-reconcile"),
+                )
+            )
+            self.assertEqual(len(reconcile_payloads), 1)
+            self.assertEqual([c["name"] for c in reconcile_payloads[0]["children"]], ["Emil", "Alma"])
+            self.assertIn("Emil: Husk idrætstøj", res_uge.data["husk"])
+            self.assertIn("Alma: Husk biblioteksbøger", res_uge.data["husk"])
 
             # 4. Probatio-style schema (to_json_schema) + PDF attachment
             probatio_struct = SimpleNamespace(

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 DOMAIN = "aula_smart"
-VERSION = "0.6.2"
+VERSION = "0.6.3"
 
 PLATFORMS = ["sensor", "todo", "calendar", "binary_sensor", "button"]
 
