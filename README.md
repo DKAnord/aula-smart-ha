@@ -11,6 +11,21 @@
 
 Integrationen omsætter dine eksisterende [`scaarup/aula`](https://github.com/scaarup/aula)-sensorer til konkrete huskelister, forældreopgaver, ugeplanlæser med Tap-to-Source, renset man–fre-skema, fødselsdage, skole-hjem-samtaler, lur-tidslinje til dagtilbud og en lokal skoleseddel- og PDF-scanner. Du får samtidig hurtigsøgning, afkrydsbare `todo.*`-lister, en indbygget `calendar.*`, 6 støjfri Blueprints og et adaptivt dashboard-kort (v0.6.0 Papir & Ler) til 1–4+ børn - drevet lokalt af den MIT-licenserede [`skole-parser`](https://github.com/taskero-dk/skole-parser) via [`DKAnord/aula-local-engine`](https://github.com/DKAnord/aula-local-engine).
 
+<table>
+  <tr>
+    <td align="center" valign="top" width="38%">
+      <img src="docs/images/demo-standard-light.png" alt="Aula Smart Card standard-layout i lyst Papir &amp; Ler-tema med 3 demo-børn, skoletaske-fremskridt, forældre-spotlight, samtale-spotlight og lur-chip til dagtilbud" width="320" />
+      <br />
+      <sub><strong>Standard (mobil &amp; desktop, lyst tema)</strong> - 3 børn (skole + børnehave), skoletaske-fremskridt, forældre- og samtale-spotlight samt lur-chip (<code>demo_children: 3</code>)</sub>
+    </td>
+    <td align="center" valign="top" width="62%">
+      <img src="docs/images/demo-tablet-dark.png" alt="Aula Smart Card wall_tablet 2-kolonners layout i mørkt tema med 3 demo-børn, pakkeliste, udvidet skema, forældreopgaver, ugeplan og stille indbakke" width="520" />
+      <br />
+      <sub><strong>Wall Tablet (2 kolonner, mørkt tema)</strong> - pakkeliste, udvidet skema, forældreopgaver (MobilePay/SMS), ugeplanlæser og Stille indbakke (<code>layout: wall_tablet</code>)</sub>
+    </td>
+  </tr>
+</table>
+
 ---
 
 ## Hvorfor lokal analyse?
