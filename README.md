@@ -70,10 +70,12 @@ Genstart Home Assistant, og tilføj derefter integrationen i UI (0 linjer YAML):
 [![Tilføj Aula Smart (Local) i Home Assistant](https://my.home-assistant.io/badges/config_flow_start.svg)](https://my.home-assistant.io/redirect/config_flow_start/?domain=aula_smart)
 
 1. Bekræft den fundne motor (`http://77e7bd71-aula-local-engine:8787` ved HAOS Add-on, eller indtast `http://<værtsnavn>:8787` / `http://127.0.0.1:8787` / `http://aula-local-engine:8787`).
-2. Vælg dine fundne Aula-børnesensorer og ønskede skema-sikkerhedsnet (Idræt, Svømning, Udeskole, Bibliotek).
-3. Færdig - integrationen opretter nu automatisk entiteterne og registrerer dashboard-kortet.
+2. **Vælg tilstand:**
+   - **Fuldt overblik + entiteter + valgfrit dashboard-kort:** Vælg dine fundne Aula-børnesensorer og ønskede skema-sikkerhedsnet (Idræt, Svømning, Udeskole, Bibliotek).
+   - **Kun lokal motor / `ai_task`-tilstand (0 ekstra Aula-sensorer):** Lad feltet med børnesensorer stå tomt. Så oprettes kun `ai_task.aula_smart_local_lokal_skole_parser`, `sensor.aula_smart_local_motorstatus` samt `aula_smart.parse_text`/`parse_media` - ideelt til egne automationer eller som lokal `ai_task`-backend til andre integrationer uden cloud-AI.
+3. Færdig - integrationen opretter nu automatisk entiteterne (og registrerer det valgfri dashboard-kort).
 
-### Trin 3 - Tilføj kortet på dit dashboard
+### Trin 3 - (Valgfrit) Tilføj dashboard-kortet på dit dashboard
 
 1. **Genindlæs Home Assistant** i browseren eller Companion-appen (så kort-ressourcen `/aula_smart/aula-smart-card.js` er indlæst).
 2. Åbn dit ønskede dashboard -> klik **Rediger dashboard** -> **+ Tilføj kort** -> søg efter **Aula Smart (Local)** (`custom:aula-smart-card`).

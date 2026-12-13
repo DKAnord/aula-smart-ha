@@ -13,7 +13,7 @@
       },
       "children": {
         "title": "Select Aula Children",
-        "description": "Connected to skole-parser v{parser_version}. Automatically discovered {discovered_count} Aula child sensor(s). Select which children to analyze.",
+        "description": "Connected to skole-parser v{parser_version}. Automatically discovered {discovered_count} Aula child sensor(s). Select your children for full entities and card, or leave empty for Engine-only mode (local ai_task entity + parse services without duplicate Aula sensors).",
         "data": {
           "selected_sensors": "Aula child sensors",
           "evening_flip_hour": "Auto-switch to 'Tomorrow' at hour",

@@ -13,7 +13,7 @@
       },
       "children": {
         "title": "Vælg børn fra Aula",
-        "description": "Forbundet til skole-parser v{parser_version}. Fandt automatisk {discovered_count} Aula-børnesensor(er). Vælg hvilke børn der skal analyseres.",
+        "description": "Forbundet til skole-parser v{parser_version}. Fandt automatisk {discovered_count} Aula-børnesensor(er). Vælg børn til fuldt overblik og entiteter, eller lad feltet stå tomt for Kun motor-tilstand (lokal ai_task-entitet + parse-tjenester uden ekstra Aula-sensorer).",
         "data": {
           "selected_sensors": "Aula børnesensorer",
           "evening_flip_hour": "Skift automatisk til 'I morgen' kl. (time)",

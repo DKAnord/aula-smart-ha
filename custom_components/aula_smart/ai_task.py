@@ -387,7 +387,7 @@ class AulaLocalAITaskEntity(
                 }
                 if subject_hint:
                     payload["subjectHint"] = subject_hint
-                parsed = await self.coordinator.engine_client.async_parse_text(payload)
+                parsed = await self.coordinator.client.async_parse_text(payload)
                 actions.extend(parsed.get("actions") or [])
                 husk.extend(parsed.get("husk") or [])
                 parent_tasks.extend(parsed.get("parentTasks") or [])
@@ -405,7 +405,7 @@ class AulaLocalAITaskEntity(
                     or mimetypes.guess_type(path_obj.name)[0]
                     or "application/octet-stream"
                 )
-                doc_parsed = await self.coordinator.engine_client.async_parse_document(
+                doc_parsed = await self.coordinator.client.async_parse_document(
                     filename=path_obj.name,
                     mime_type=mime_type,
                     content_bytes=content_bytes,

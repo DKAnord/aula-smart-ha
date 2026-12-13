@@ -43,6 +43,9 @@ async def async_setup_entry(
 ) -> None:
     """Set up Aula Smart sensors."""
     coordinator: AulaSmartCoordinator = hass.data[DOMAIN][entry.entry_id]
+    if not coordinator.children_cfg:
+        async_add_entities([AulaEngineStatusSensor(coordinator, entry)])
+        return
     entities: list[SensorEntity] = [
         AulaFamilyHuskSensor(coordinator, entry),
         AulaNextSchoolDaySensor(coordinator, entry),

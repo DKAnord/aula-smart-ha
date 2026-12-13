@@ -2492,9 +2492,11 @@ class TestConfigFlowLifecycleAndEdgeCases(unittest.TestCase):
             )
         self.assertEqual(res_next["step_id"], "children")
 
-        # 2) Children step: empty -> no_children_selected; valid -> create_entry
+        # 2) Children step: empty -> valid engine-only (ai_task) entry; valid -> full entry
         res_empty = asyncio.run(flow.async_step_children({"selected_sensors": []}))
-        self.assertEqual(res_empty["errors"]["base"], "no_children_selected")
+        self.assertEqual(res_empty["type"], "create_entry")
+        self.assertEqual(res_empty["title"], "Aula Smart (Local Engine)")
+        self.assertEqual(res_empty["data"][self.const.CONF_CHILDREN], [])
 
         res_created = asyncio.run(
             flow.async_step_children(
@@ -3652,7 +3654,7 @@ class TestDaycareMultiChildAndFeedbackFlow(unittest.TestCase):
                 }
 
         coord = SimpleNamespace(
-            engine_client=_FakeClient(),
+            client=_FakeClient(),
             _opt=lambda _k, default=None: default,
         )
         entry = SimpleNamespace(entry_id="entry_ai")
@@ -3760,6 +3762,54 @@ class TestDaycareMultiChildAndFeedbackFlow(unittest.TestCase):
             self.assertEqual(res_doc.data["events"][0]["date"], "2026-12-16")
         finally:
             sys.modules["homeassistant.util.dt"].now = orig_now
+
+    def test_engine_only_mode_zero_children_clean_platforms_and_health_only(self) -> None:
+        """0 children configures Engine-only mode: health-only refresh, motorstatus + ai_task only."""
+        from types import SimpleNamespace
+
+        init_mod = _load_submodule("__init__")
+        coord_mod = _load_submodule("coordinator")
+        sensor_mod = _load_submodule("sensor")
+
+        self.assertEqual(init_mod._active_platforms(engine_only=True), ["sensor", "ai_task"])
+        self.assertIn("todo", init_mod._active_platforms(engine_only=False))
+        self.assertIn("ai_task", init_mod._active_platforms(engine_only=False))
+
+        reconcile_called = False
+
+        class _EngineOnlyClient:
+            async def async_health(self):
+                return SimpleNamespace(
+                    ok=True,
+                    parser_version="0.3.3",
+                    ocr_available=True,
+                    onnx_available=False,
+                )
+
+            async def async_reconcile(self, _payload):
+                nonlocal reconcile_called
+                reconcile_called = True
+                return {"ok": True}
+
+        hass = SimpleNamespace(data={}, states=SimpleNamespace(get=lambda _eid: None))
+        entry = SimpleNamespace(
+            entry_id="engine_only_1",
+            data={"engine_url": "http://aula-local-engine:8787", "children": []},
+            options={},
+        )
+        coord = coord_mod.AulaSmartCoordinator(hass, entry, _EngineOnlyClient())
+        data = asyncio.run(coord._async_update_data())
+        self.assertTrue(data["engine_only"])
+        self.assertFalse(reconcile_called)
+        self.assertEqual(data["parserVersion"], "0.3.3")
+        coord.setup_listeners()
+        self.assertIsNone(coord._unsub_state)
+
+        hass.data.setdefault("aula_smart", {})[entry.entry_id] = coord
+        added: list[Any] = []
+        asyncio.run(sensor_mod.async_setup_entry(hass, entry, lambda ents: added.extend(ents)))
+        self.assertEqual(len(added), 1)
+        self.assertEqual(type(added[0]).__name__, "AulaEngineStatusSensor")
 
 
 if __name__ == "__main__":

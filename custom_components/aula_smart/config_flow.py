@@ -107,38 +107,40 @@ class AulaSmartConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         if user_input is not None:
             selected_sensors = list(user_input.get("selected_sensors") or [])
             children = _build_children_from_sensors(selected_sensors, self._discovered)
-            if not children:
-                errors["base"] = "no_children_selected"
-            else:
-                await self.async_set_unique_id(f"{DOMAIN}_{self._engine_url}")
-                self._abort_if_unique_id_configured()
-                return self.async_create_entry(
-                    title="Aula Smart (Local)",
-                    data={
-                        CONF_ENGINE_URL: self._engine_url,
-                        CONF_CHILDREN: children,
-                    },
-                    options={
-                        CONF_EVENING_FLIP_HOUR: int(
-                            user_input.get(
-                                CONF_EVENING_FLIP_HOUR, DEFAULT_EVENING_FLIP_HOUR
-                            )
-                        ),
-                        CONF_ENABLE_POSTS: bool(
-                            user_input.get(CONF_ENABLE_POSTS, False)
-                        ),
-                        CONF_USE_ONNX_GATE: False,
-                        CONF_ENABLED_GEAR_RULES: list(
-                            user_input.get(CONF_ENABLED_GEAR_RULES, DEFAULT_GEAR_RULES)
-                        ),
-                        CONF_SCAN_INTERVAL: DEFAULT_SCAN_INTERVAL,
-                    },
-                )
+            await self.async_set_unique_id(f"{DOMAIN}_{self._engine_url}")
+            self._abort_if_unique_id_configured()
+            title = (
+                "Aula Smart (Local)"
+                if children
+                else "Aula Smart (Local Engine)"
+            )
+            return self.async_create_entry(
+                title=title,
+                data={
+                    CONF_ENGINE_URL: self._engine_url,
+                    CONF_CHILDREN: children,
+                },
+                options={
+                    CONF_EVENING_FLIP_HOUR: int(
+                        user_input.get(
+                            CONF_EVENING_FLIP_HOUR, DEFAULT_EVENING_FLIP_HOUR
+                        )
+                    ),
+                    CONF_ENABLE_POSTS: bool(
+                        user_input.get(CONF_ENABLE_POSTS, False)
+                    ),
+                    CONF_USE_ONNX_GATE: False,
+                    CONF_ENABLED_GEAR_RULES: list(
+                        user_input.get(CONF_ENABLED_GEAR_RULES, DEFAULT_GEAR_RULES)
+                    ),
+                    CONF_SCAN_INTERVAL: DEFAULT_SCAN_INTERVAL,
+                },
+            )
 
         default_sensors = [c[CONF_CHILD_SENSOR] for c in self._discovered]
         schema = vol.Schema(
             {
-                vol.Required(
+                vol.Optional(
                     "selected_sensors", default=default_sensors
                 ): selector.EntitySelector(
                     selector.EntitySelectorConfig(domain="sensor", multiple=True)
@@ -204,8 +206,6 @@ class AulaSmartConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             )
             if url is None:
                 errors["base"] = "invalid_url"
-            elif not children:
-                errors["base"] = "no_children_selected"
             else:
                 new_uid = f"{DOMAIN}_{url}"
                 if any(
@@ -235,7 +235,7 @@ class AulaSmartConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         schema = vol.Schema(
             {
                 vol.Required(CONF_ENGINE_URL, default=current_url): str,
-                vol.Required(
+                vol.Optional(
                     "selected_sensors", default=default_sensors
                 ): selector.EntitySelector(
                     selector.EntitySelectorConfig(domain="sensor", multiple=True)

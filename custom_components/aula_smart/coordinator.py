@@ -58,6 +58,7 @@ class AulaSmartCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._force_next = False
         self._unsub_state: CALLBACK_TYPE | None = None
         self._unsub_debounce: CALLBACK_TYPE | None = None
+        self.active_platforms: list[str] = []
         scan_minutes = int(self._opt(CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL))
         init_kwargs: dict[str, Any] = {
             "name": f"{DOMAIN}_{entry.entry_id}",
@@ -128,6 +129,8 @@ class AulaSmartCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
     def setup_listeners(self) -> None:
         """Attach debounced state watchers on configured Aula integration sensors."""
+        if not self.children_cfg:
+            return
         entity_ids = [str(c.get(CONF_CHILD_SENSOR)) for c in self.children_cfg if c.get(CONF_CHILD_SENSOR)]
         if self.hass.states.get("binary_sensor.aula_aulamessage"):
             entity_ids.append("binary_sensor.aula_aulamessage")
@@ -232,6 +235,43 @@ class AulaSmartCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         ][-_MAX_MANUAL_ACTIONS:]
 
     async def _async_update_data(self) -> dict[str, Any]:
+        if not self.children_cfg:
+            today_iso = dt_util.now().date().isoformat()
+            try:
+                health = await self.client.async_health()
+                self._last_health = health
+            except EngineConnectionError as err:
+                if self._last_good is not None:
+                    return {
+                        **self._last_good,
+                        "engine_degraded": True,
+                        "last_error": str(err),
+                    }
+                raise UpdateFailed(str(err)) from err
+            engine_only_data = {
+                "ok": True,
+                "engine_only": True,
+                "parserVersion": health.parser_version,
+                "today": today_iso,
+                "activeDay": today_iso,
+                "activeDayLabel": "I dag",
+                "actions": [],
+                "husk": [],
+                "parentTasks": [],
+                "postSummaries": [],
+                "children": [],
+                "children_status": [],
+                "lessonsByDate": {},
+                "updated": dt_util.now().isoformat(),
+                "engine_degraded": False,
+                "source_unavailable": False,
+                "last_error": None,
+                "ocr_available": health.ocr_available,
+                "onnx_available": health.onnx_available,
+            }
+            self._last_good = engine_only_data
+            return engine_only_data
+
         payload, snapshot = await async_collect_reconcile_and_snapshot(
             self.hass, children_cfg=self.children_cfg,
             enabled_gear_rules=list(self._opt(CONF_ENABLED_GEAR_RULES, DEFAULT_GEAR_RULES)),

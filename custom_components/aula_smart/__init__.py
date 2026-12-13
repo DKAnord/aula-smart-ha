@@ -44,9 +44,9 @@ SERVICE_PARSE_MEDIA = "parse_media"
 _CARD_REGISTERED_KEY = f"{DOMAIN}_card_registered"
 
 
-def _active_platforms() -> list[str]:
+def _active_platforms(*, engine_only: bool = False) -> list[str]:
     """Return supported HA platforms, adding ai_task when available (HA 2025.8+)."""
-    platforms = list(PLATFORMS)
+    platforms = ["sensor"] if engine_only else list(PLATFORMS)
     has_ai_task = "homeassistant.components.ai_task" in sys.modules
     if not has_ai_task:
         try:
@@ -86,18 +86,24 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     hass.data[DOMAIN][entry.entry_id] = coordinator
     entry.async_on_unload(entry.add_update_listener(_async_reload_entry))
-    await hass.config_entries.async_forward_entry_setups(entry, _active_platforms())
+    platforms = _active_platforms(engine_only=not coordinator.children_cfg)
+    coordinator.active_platforms = platforms
+    await hass.config_entries.async_forward_entry_setups(entry, platforms)
     coordinator.setup_listeners()
     return True
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Unload a config entry and clean up services/caches when last entry unloads."""
-    unload_ok = await hass.config_entries.async_unload_platforms(
-        entry, _active_platforms()
+    domain_data = hass.data.get(DOMAIN, {})
+    existing_coord: AulaSmartCoordinator | None = domain_data.get(entry.entry_id)
+    platforms = (
+        existing_coord.active_platforms
+        if existing_coord and existing_coord.active_platforms
+        else _active_platforms()
     )
+    unload_ok = await hass.config_entries.async_unload_platforms(entry, platforms)
     if unload_ok:
-        domain_data = hass.data.get(DOMAIN, {})
         coordinator: AulaSmartCoordinator | None = domain_data.pop(entry.entry_id, None)
         if coordinator:
             coordinator.teardown_listeners()
