@@ -41,45 +41,35 @@ Integrationen omsætter dine eksisterende [`scaarup/aula`](https://github.com/sc
 
 ## Installation (3 hurtige trin)
 
-### Forudsætning
-Du har allerede [`scaarup/aula`](https://github.com/scaarup/aula) installeret og kørende i Home Assistant.
+*Forudsætning: [`scaarup/aula`](https://github.com/scaarup/aula) er allerede installeret (kan springes over, hvis du kun vil bruge den lokale `ai_task`-motor).*
 
-> **Hvorfor 2 dele (Add-on + HACS-integration)?**
-> HACS kan kun installere Python-integrationer i Home Assistant Core, mens den danske sprogmotor (`skole-parser`) og valgfri PDF/OCR kører i Node.js/TypeScript. Ved at lægge motoren i sin egen lille Add-on/Docker-container (samme model som f.eks. Frigate, Whisper og Music Assistant) deler vi nøjagtig samme open source-parser uden dobbelt vedligeholdelse, og tung PDF- og OCR-analyse blokerer aldrig Home Assistant Core.
-
-### Trin 1 - Installer den lokale motor (`aula-local-engine`)
-
-**Home Assistant OS (1-klik Add-on):**
+### Trin 1 - Start den lokale motor (1 klik i HAOS)
 
 [![Tilføj Add-on Repository i Home Assistant](https://my.home-assistant.io/badges/supervisor_add_addon_repository.svg)](https://my.home-assistant.io/redirect/supervisor_add_addon_repository/?repository_url=https%3A%2F%2Fgithub.com%2FDKAnord%2Faula-local-engine)
 
-Installer **Aula Local Engine (skole-parser)** og klik **Start**.
-Integrationen finder automatisk både den officielle repo-add-on (`http://77e7bd71-aula-local-engine:8787`) og lokale/custom add-on-instanser (`http://local-aula-local-engine:8787`). Bruger du et andet add-on-repository, finder du den nøjagtige adresse under **Add-on -> Info -> Værtsnavn** og indtaster `http://<værtsnavn>:8787`.
+Klik **Tilføj**, installer **Aula Local Engine (skole-parser)** og klik **Start**. Integrationen finder selv motoren automatisk.
 
-**Home Assistant Container / Docker:**
-Kør `aula-local-engine` som sidecar/container med [`docker-compose.example.yml`](https://github.com/DKAnord/aula-local-engine/blob/main/docker-compose.example.yml) i [`DKAnord/aula-local-engine`](https://github.com/DKAnord/aula-local-engine):
-- **Fælles Docker-netværk** *(anbefalet, når HA kører i bridge-netværk)*: Forbind begge containere til samme Compose-netværk og brug `http://aula-local-engine:8787`.
-- **Host-netværk** *(standard for HA Container med `network_mode: host`)*: Eksponer `127.0.0.1:8787:8787` (som vist i `docker-compose.example.yml`) og brug `http://127.0.0.1:8787`.
+<details>
+<summary>Bruger du Home Assistant Container / Docker eller et andet add-on-værtsnavn?</summary>
 
-### Trin 2 - Installer integrationen via HACS / Home Assistant Marketplace
+- **Docker (`docker-compose`):** Kør `aula-local-engine` med [`docker-compose.example.yml`](https://github.com/DKAnord/aula-local-engine/blob/main/docker-compose.example.yml) i [`DKAnord/aula-local-engine`](https://github.com/DKAnord/aula-local-engine). Brug `http://aula-local-engine:8787` (fælles Docker-netværk, anbefalet) eller `http://127.0.0.1:8787` (`network_mode: host`).
+- **Manuel HAOS Add-on-adresse:** Find værtsnavnet under **Add-on -> Info -> Værtsnavn** og indtast `http://<værtsnavn>:8787` (standard: `http://77e7bd71-aula-local-engine:8787` eller `http://local-aula-local-engine:8787`).
+
+</details>
+
+### Trin 2 - Installer integrationen i HACS og tilføj i UI
 
 [![Åbn i HACS](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=DKAnord&repository=aula-smart-ha&category=integration)
-
-Genstart Home Assistant, og tilføj derefter integrationen i UI (0 linjer YAML):
-
 [![Tilføj Aula Smart (Local) i Home Assistant](https://my.home-assistant.io/badges/config_flow_start.svg)](https://my.home-assistant.io/redirect/config_flow_start/?domain=aula_smart)
 
-1. Bekræft den fundne motor (`http://77e7bd71-aula-local-engine:8787` ved HAOS Add-on, eller indtast `http://<værtsnavn>:8787` / `http://127.0.0.1:8787` / `http://aula-local-engine:8787`).
-2. **Vælg tilstand:**
-   - **Fuldt overblik + entiteter + valgfrit dashboard-kort:** Vælg dine fundne Aula-børnesensorer og ønskede skema-sikkerhedsnet (Idræt, Svømning, Udeskole, Bibliotek).
-   - **Kun lokal motor / `ai_task`-tilstand (0 ekstra Aula-sensorer):** Lad feltet med børnesensorer stå tomt. Så oprettes kun `ai_task.aula_smart_local_lokal_skole_parser`, `sensor.aula_smart_local_motorstatus` samt `aula_smart.parse_text`/`parse_media` - ideelt til egne automationer eller som lokal `ai_task`-backend til andre integrationer uden cloud-AI.
-3. Færdig - integrationen opretter nu automatisk entiteterne (og registrerer det valgfri dashboard-kort).
+1. Download via HACS og genstart Home Assistant.
+2. Klik **Tilføj integration** -> bekræft den fundne motor -> vælg dine Aula-børnesensorer *(eller **lad børnefeltet stå tomt** for **Kun motor / `ai_task`-tilstand** med 0 ekstra Aula-sensorer)*.
 
-### Trin 3 - (Valgfrit) Tilføj dashboard-kortet på dit dashboard
+### Trin 3 - (Valgfrit) Tilføj dashboard-kortet
 
-1. **Genindlæs Home Assistant** i browseren eller Companion-appen (så kort-ressourcen `/aula_smart/aula-smart-card.js` er indlæst).
-2. Åbn dit ønskede dashboard -> klik **Rediger dashboard** -> **+ Tilføj kort** -> søg efter **Aula Smart (Local)** (`custom:aula-smart-card`).
-3. Tilpas layout (`standard` / `compact` / `wall_tablet`), farvetema og sektioner direkte i den visuelle editor - 0 linjer YAML. *(Vil du hellere bygge selv med indbyggede HA-kort, så se entitetstabellen nedenfor eller [`dashboards/diy_native_entities.yaml`](dashboards/diy_native_entities.yaml).)*
+Genindlæs browser/app -> **Rediger dashboard -> + Tilføj kort -> Aula Smart (Local)** (`custom:aula-smart-card`). Alt tilpasses visuelt uden YAML. *(Vil du hellere bygge selv med indbyggede HA-kort, så se tabellen nedenfor eller [`dashboards/diy_native_entities.yaml`](dashboards/diy_native_entities.yaml).)*
+
+> **Hvorfor 2 dele (Add-on + HACS)?** HACS understøtter kun Python i HA Core, mens den danske `skole-parser` og valgfri PDF-/OCR-analyse kører i Node.js/TypeScript. Samme model som Frigate, Whisper og Music Assistant - nul cloud-AI og nul belastning af HA Core.
 
 ---
 

@@ -4500,7 +4500,7 @@ class AulaSmartCard extends HTMLElement {
         .tabs::-webkit-scrollbar { display: none; }
         .tab {
           flex: 1 0 auto; border: none; background: transparent; color: var(--muted);
-          border-radius: 12px; padding: 8px 10px; font-size: 0.74rem; font-weight: 600;
+          border-radius: 12px; padding: 8px 7px; font-size: 0.74rem; font-weight: 600;
           cursor: pointer; white-space: nowrap; font-family: inherit;
           display: inline-flex; align-items: center; justify-content: center; gap: 4px;
           transition: all 0.15s ease;
@@ -5011,7 +5011,7 @@ class AulaSmartCard extends HTMLElement {
           this._config.show_parent_tasks && openTasks > 0
             ? `
               <button type="button" class="compact-tasks-bar" data-action="toggle-compact-tasks">
-                <span>📋 ${openTasks} åbne forældreopgave${openTasks === 1 ? "" : "r"}</span>
+                <span>📋 ${openTasks} ${openTasks === 1 ? "åben forældreopgave" : "åbne forældreopgaver"}</span>
                 <span>${this._compactTasksOpen ? "Skjul ▲" : "Vis ▼"}</span>
               </button>
               ${
@@ -5077,7 +5077,7 @@ class AulaSmartCard extends HTMLElement {
                   <div class="panel paper-panel">
                     <div class="panel-head">
                       <span class="panel-title">Forældreopgaver</span>
-                      <span class="pill ${openTasks > 0 ? "accent" : ""}">${openTasks} åbne</span>
+                      <span class="pill ${openTasks > 0 ? "accent" : ""}">${openTasks} ${openTasks === 1 ? "åben" : "åbne"}</span>
                     </div>
                     <div class="list">
                       ${
