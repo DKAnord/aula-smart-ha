@@ -37,6 +37,14 @@ from .engine_client import EngineConnectionError
 _LOGGER = logging.getLogger(__name__)
 
 _TRIPLE_QUOTED_RE = re.compile(r'"""(.*?)"""', re.DOTALL)
+_DELIMITED_BLOCK_RE = re.compile(
+    r"<<<([A-Z0-9_-]{2,20})\s*(.*?)\s*\1>>>",
+    re.DOTALL,
+)
+_DELIMITED_LABELED_RE = re.compile(
+    r"(?im)\b(afsender|sender|emne|subject|titel)\s*:\s*<<<([A-Z0-9_-]{2,20})\s*(.*?)\s*\2>>>",
+    re.DOTALL,
+)
 _SUBJECT_LINE_RE = re.compile(r"(?im)\b(?:emne|subject|titel)\s*:\s*([^\n\"]+)")
 _TIME_RANGE_RE = re.compile(r"\b(\d{1,2}[:.]\d{2})\s*[-–]\s*(\d{1,2}[:.]\d{2})\b")
 _SINGLE_TIME_RE = re.compile(r"\b(\d{1,2}[:.]\d{2})\b")
@@ -47,15 +55,52 @@ _PACKING_TYPES = frozenset({"pak", "madpakke", "tøj", "udstyr", "bibliotek", "t
 def extract_source_text(instructions: str) -> tuple[str, str | None]:
     """Extract the actual Danish source text and optional subject hint.
 
-    When callers wrap raw school/daycare text inside triple quotes
-    (``\"\"\"...\"\"\"``), only those quoted sections are parsed so surrounding
-    prompt instructions never trigger false positives in ``skole-parser``.
+    When callers wrap raw school/daycare text inside delimited data blocks
+    (``<<<TAG ... TAG>>>`` or ``\"\"\"...\"\"\"``), only those content blocks
+    are parsed so surrounding prompt instructions never trigger false positives
+    in ``skole-parser``.
     """
     raw = (instructions or "").strip()
     if not raw:
         return "", None
 
     subject_hint: str | None = None
+
+    # 1. Delimited data blocks (e.g. <<<DATA ... DATA>>>)
+    delim_matches = list(_DELIMITED_BLOCK_RE.finditer(raw))
+    if delim_matches:
+        skip_spans: set[tuple[int, int]] = set()
+        for labeled in _DELIMITED_LABELED_RE.finditer(raw):
+            label = labeled.group(1).lower()
+            val = labeled.group(3).strip()
+            # Find the inner <<<...>>> span inside this labeled match
+            inner = _DELIMITED_BLOCK_RE.search(raw, labeled.start(), labeled.end())
+            if label in ("afsender", "sender"):
+                if inner:
+                    skip_spans.add((inner.start(), inner.end()))
+            elif label in ("emne", "subject", "titel") and val and not subject_hint:
+                subject_hint = val[:160]
+                if inner:
+                    skip_spans.add((inner.start(), inner.end()))
+
+        content_blocks: list[str] = []
+        for match in delim_matches:
+            if (match.start(), match.end()) in skip_spans:
+                continue
+            # Skip instructional meta-examples like "mellem <<<TAG og TAG>>>"
+            prefix = raw[max(0, match.start() - 12) : match.start()].lower()
+            if prefix.rstrip().endswith(("[", "mellem", "between")):
+                continue
+            val = match.group(2).strip()
+            if val and val.lower() not in ("(ingen)", "ukendt", "og", "and"):
+                content_blocks.append(val)
+
+        if content_blocks:
+            return "\n\n".join(content_blocks), subject_hint
+        if subject_hint:
+            return subject_hint, subject_hint
+
+    # 2. Triple-quoted blocks ("""...""")
     subject_match = _SUBJECT_LINE_RE.search(raw)
     if subject_match:
         candidate = subject_match.group(1).strip()
@@ -97,13 +142,16 @@ def _inspect_structure(structure: Any) -> dict[str, dict[str, Any]]:
             if fields:
                 return fields
 
-    # 2. Voluptuous Schema or plain dict
+    # 2. Voluptuous Schema or plain dict (including HA selector dicts)
     schema_dict = getattr(structure, "schema", structure)
     if isinstance(schema_dict, dict):
         for raw_key, raw_val in schema_dict.items():
             name = str(getattr(raw_key, "schema", raw_key))
-            is_required = type(raw_key).__name__ == "Required"
-            ftype = _infer_field_type(raw_val)
+            is_required = type(raw_key).__name__ == "Required" or (
+                isinstance(raw_val, dict) and bool(raw_val.get("required"))
+            )
+            selector_val = raw_val.get("selector", raw_val) if isinstance(raw_val, dict) else raw_val
+            ftype = _infer_field_type(selector_val)
             fields[name] = {"type": ftype, "required": is_required}
     return fields
 
@@ -219,7 +267,10 @@ def _build_event_list(actions: list[dict[str, Any]]) -> list[dict[str, Any]]:
         atype = str(action.get("type") or "").lower()
         medbring = (
             title
-            if (action.get("stream") == "kid_packing" or atype in _PACKING_TYPES)
+            if (
+                atype != "aendring"
+                and (action.get("stream") == "kid_packing" or atype in _PACKING_TYPES)
+            )
             else ""
         )
         events.append(
@@ -230,6 +281,7 @@ def _build_event_list(actions: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 "date": due,
                 "start": start,
                 "slut": end,
+                "hele_dagen": not bool(start),
                 "medbring": medbring[:200],
                 "barn": str(action.get("child") or "").strip(),
                 "type": atype,
@@ -247,6 +299,7 @@ def shape_structured_response(
     husk: list[dict[str, Any]],
     parent_tasks: list[dict[str, Any]],
     today_iso: str,
+    source_excerpt: str = "",
 ) -> dict[str, Any]:
     """Map deterministic skole-parser results onto the requested task schema."""
     fields = _inspect_structure(structure)
@@ -260,7 +313,15 @@ def shape_structured_response(
         for a in actions
     )
 
-    summary_text = _format_plain_summary(actions) if is_relevant else ""
+    has_relevance_field = any(
+        k.lower() in ("relevant", "is_relevant", "actionable") for k in fields
+    )
+    if is_relevant:
+        summary_text = _format_plain_summary(actions)
+    elif not has_relevance_field and source_excerpt:
+        summary_text = source_excerpt[:220]
+    else:
+        summary_text = ""
     handling_text = _format_handling_line(actions, husk, parent_tasks)
     events = _build_event_list(actions)
 
@@ -293,7 +354,7 @@ def shape_structured_response(
         elif low in ("actions", "items"):
             out[name] = actions if ftype != "string" else json.dumps(actions, ensure_ascii=False)
         elif low == "husk":
-            out[name] = husk if ftype != "string" else json.dumps(husk, ensure_ascii=False)
+            out[name] = husk if ftype == "array" else handling_text
         elif low in ("parent_tasks", "foraeldreopgaver"):
             out[name] = (
                 parent_tasks
@@ -377,12 +438,30 @@ class AulaLocalAITaskEntity(
         husk: list[dict[str, Any]] = []
         parent_tasks: list[dict[str, Any]] = []
 
+        is_weekplan = bool(
+            re.search(r"\b(?:ugeplan|ugeoverblik|weekly\s+plan)\b", instructions, re.I)
+        )
+        parse_today_iso = today_iso
+        if is_weekplan:
+            today_date = date.fromisoformat(today_iso)
+            wants_next_week = bool(
+                re.search(
+                    r"\b(?:kommende\s+uge|næste\s+uge|next\s+week)\b",
+                    instructions,
+                    re.I,
+                )
+            )
+            if wants_next_week or today_date.weekday() >= 5:
+                days_to_monday = (7 - today_date.weekday()) % 7 or 7
+                parse_today_iso = (
+                    today_date + timedelta(days=days_to_monday)
+                ).isoformat()
         try:
             if source_text:
                 payload: dict[str, Any] = {
                     "text": source_text,
-                    "today": today_iso,
-                    "source": "post",
+                    "today": parse_today_iso,
+                    "source": "prose" if is_weekplan else "post",
                     "useOnnxGate": use_onnx,
                 }
                 if subject_hint:
@@ -426,12 +505,14 @@ class AulaLocalAITaskEntity(
             result_data: Any = _format_plain_summary(actions)
             assistant_text = result_data
         else:
+            clean_excerpt = re.sub(r"\s+", " ", source_text).strip()
             result_data = shape_structured_response(
                 structure,
                 actions=actions,
                 husk=husk,
                 parent_tasks=parent_tasks,
                 today_iso=today_iso,
+                source_excerpt=clean_excerpt,
             )
             assistant_text = json.dumps(result_data, ensure_ascii=False)
 

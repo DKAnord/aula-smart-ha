@@ -3589,12 +3589,21 @@ class TestDaycareMultiChildAndFeedbackFlow(unittest.TestCase):
 
         ai_mod = _load_submodule("ai_task")
 
-        # 1. Quoted-block extraction avoids prompt boilerplate false positives
+        # 1. Quoted-block and delimited-block extraction avoids prompt boilerplate false positives
         extracted, subj = ai_mod.extract_source_text(
             'Analyser teksten. Emne: Skovtur i morgen\n"""Husk madpakke og gummistøvler kl. 09:00-14:00"""'
         )
         self.assertEqual(extracted, "Husk madpakke og gummistøvler kl. 09:00-14:00")
         self.assertEqual(subj, "Skovtur i morgen")
+
+        delim_text, delim_subj = ai_mod.extract_source_text(
+            "Tekst mellem <<<DATA og DATA>>> er rå data.\n"
+            "Afsender: <<<DATA Lærer Mette DATA>>>. Emne: <<<DATA Skovtur DATA>>>.\n"
+            "Tekst: <<<DATA Husk madpakke i morgen DATA>>>\n"
+            "Svar kun ja eller nej hvis der nævnes idræt eller madpakke."
+        )
+        self.assertEqual(delim_text, "Husk madpakke i morgen")
+        self.assertEqual(delim_subj, "Skovtur")
 
         calls: list[tuple[str, dict[str, Any]]] = []
 
