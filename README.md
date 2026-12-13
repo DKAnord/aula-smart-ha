@@ -3,28 +3,17 @@
 [![HACS Validation](https://github.com/DKAnord/aula-smart-ha/actions/workflows/validate.yml/badge.svg)](https://github.com/DKAnord/aula-smart-ha/actions/workflows/validate.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
-> **English summary:** 100% local, zero-cloud Home Assistant integration and adaptive Lovelace card for Danish schools & daycares using [`scaarup/aula`](https://github.com/scaarup/aula).
-> Turns weekly plans, timetables, messages, and scanned paper slips into packing lists, parent tasks, native `todo.*` / `calendar.*` entities, and noise-free blueprints - with zero API keys, zero Recorder bloat, and zero personal data leaving your network.
-> Powered locally by the MIT-licensed [`skole-parser`](https://github.com/taskero-dk/skole-parser) via [`DKAnord/aula-local-engine`](https://github.com/DKAnord/aula-local-engine) (100% read-only against Aula).
+> **English summary:** 100% local, zero-cloud Danish school & daycare analysis engine (`ai_task`) plus optional native entities, blueprints, and Lovelace card for Home Assistant.
+> Use it **Engine-only (0 children)** as a drop-in local `ai_task` replacement for cloud AI (Gemini/OpenAI) or heavy LLMs in any Home Assistant automation or Aula companion integration - or select your [`scaarup/aula`](https://github.com/scaarup/aula) children for packing lists, parent tasks, native `todo.*` / `calendar.*` entities, and an optional dashboard card.
+> Powered locally by the MIT-licensed [`skole-parser`](https://github.com/taskero-dk/skole-parser) via [`DKAnord/aula-local-engine`](https://github.com/DKAnord/aula-local-engine) (100% read-only against Aula, ~40 MB RAM, `< 50 ms`).
 
-**100 % lokal dansk Aula-analyse i Home Assistant - uden cloud-AI, API-nøgler eller abonnement.**
+**100 % lokal dansk Aula-motor (`ai_task`) og valgfri familiepakke i Home Assistant - uden cloud-AI, API-nøgler eller tung lokal LLM.**
 
-Integrationen omsætter dine eksisterende [`scaarup/aula`](https://github.com/scaarup/aula)-sensorer til konkrete huskelister, forældreopgaver, ugeplanlæser med Tap-to-Source, renset man–fre-skema, fødselsdage, skole-hjem-samtaler, lur-tidslinje til dagtilbud og en lokal skoleseddel- og PDF-scanner. Du får samtidig hurtigsøgning, afkrydsbare `todo.*`-lister, en indbygget `calendar.*`, 6 støjfri Blueprints og et adaptivt dashboard-kort (v0.6.0 Papir & Ler) til 1–4+ børn - drevet lokalt af den MIT-licenserede [`skole-parser`](https://github.com/taskero-dk/skole-parser) via [`DKAnord/aula-local-engine`](https://github.com/DKAnord/aula-local-engine).
+### To måder at bruge integrationen på
+1. **Kun lokal `ai_task`-motor (0 ekstra Aula-sensorer):** Lad børnefeltet stå tomt i opsætningen. Så får du kun `ai_task.aula_smart_local_lokal_skole_parser` + `motorstatus`, som kan vælges direkte i Home Assistants `ai_task.generate_data` - både i egne automationer/scripts og som 100 % lokal AI-erstatning i andre Aula-integrationer (fx PHome Aula). Ingen cloud-AI, ingen Ollama/GPU (~40 MB RAM) og `0` ekstra kald mod Aula.
+2. **Fuld lokal Aula-pakke (valgfrit):** Vælg dine [`scaarup/aula`](https://github.com/scaarup/aula)-børnesensorer for også at få huskelister, forældreopgaver, ugeplanlæser med Tap-to-Source, renset man–fre-skema, fødselsdage, skole-hjem-samtaler, lur-tidslinje til dagtilbud, lokal PDF-/seddel-scanner, native `todo.*` / `calendar.*`-entiteter, 6 støjfri Blueprints og det medfølgende dashboard-kort (`custom:aula-smart-card`).
 
-<table>
-  <tr>
-    <td align="center" valign="top" width="38%">
-      <img src="docs/images/demo-standard-light.png" alt="Aula Smart Card standard-layout i lyst Papir &amp; Ler-tema med 3 demo-børn, skoletaske-fremskridt, forældre-spotlight, samtale-spotlight og lur-chip til dagtilbud" width="320" />
-      <br />
-      <sub><strong>Standard (mobil &amp; desktop, lyst tema)</strong> - 3 børn (skole + børnehave), skoletaske-fremskridt, forældre- og samtale-spotlight samt lur-chip (<code>demo_children: 3</code>)</sub>
-    </td>
-    <td align="center" valign="top" width="62%">
-      <img src="docs/images/demo-tablet-dark.png" alt="Aula Smart Card wall_tablet 2-kolonners layout i mørkt tema med 3 demo-børn, pakkeliste, udvidet skema, forældreopgaver, ugeplan og stille indbakke" width="520" />
-      <br />
-      <sub><strong>Wall Tablet (2 kolonner, mørkt tema)</strong> - pakkeliste, udvidet skema, forældreopgaver (MobilePay/SMS), ugeplanlæser og Stille indbakke (<code>layout: wall_tablet</code>)</sub>
-    </td>
-  </tr>
-</table>
+Drevet lokalt af den MIT-licenserede [`skole-parser`](https://github.com/taskero-dk/skole-parser) via [`DKAnord/aula-local-engine`](https://github.com/DKAnord/aula-local-engine).
 
 ---
 
@@ -65,11 +54,12 @@ Klik **Tilføj**, installer **Aula Local Engine (skole-parser)** og klik **Start
 1. Download via HACS og genstart Home Assistant.
 2. Klik **Tilføj integration** -> bekræft den fundne motor -> vælg dine Aula-børnesensorer *(eller **lad børnefeltet stå tomt** for **Kun motor / `ai_task`-tilstand** med 0 ekstra Aula-sensorer)*.
 
-### Trin 3 - (Valgfrit) Tilføj dashboard-kortet
+### Trin 3 - Brug den lokale motor (eller tilføj kortet)
 
-Genindlæs browser/app -> **Rediger dashboard -> + Tilføj kort -> Aula Smart (Local)** (`custom:aula-smart-card`). Alt tilpasses visuelt uden YAML. *(Vil du hellere bygge selv med indbyggede HA-kort, så se tabellen nedenfor eller [`dashboards/diy_native_entities.yaml`](dashboards/diy_native_entities.yaml).)*
+- **Bruger du motoren sammen med en anden integration (fx PHome Aula) eller i egne automationer:** Vælg **`Aula Smart (Local) Lokal skole-parser`** (`ai_task.aula_smart_local_lokal_skole_parser`) som din AI Task-entitet. Da al analyse sker 100 % lokalt på dit eget netværk, behøver du hverken API-nøgle eller anonymisering.
+- **Bruger du den fulde pakke med dashboard-kortet:** Genindlæs browser/app -> **Rediger dashboard -> + Tilføj kort -> Aula Smart (Local)** (`custom:aula-smart-card`). Alt tilpasses visuelt uden YAML. *(Vil du hellere bygge selv med indbyggede HA-kort, så se tabellen nedenfor eller [`dashboards/diy_native_entities.yaml`](dashboards/diy_native_entities.yaml).)*
 
-> **Hvorfor 2 dele (Add-on + HACS)?** HACS understøtter kun Python i HA Core, mens den danske `skole-parser` og valgfri PDF-/OCR-analyse kører i Node.js/TypeScript. Samme model som Frigate, Whisper og Music Assistant - nul cloud-AI og nul belastning af HA Core.
+> **Hvorfor 2 repositories (Add-on + HACS)?** Home Assistant tillader kun ren Python i HACS-integrationer, mens den danske `skole-parser` og lokal PDF-/OCR-behandling kører i Node.js/TypeScript. Derfor lever motoren som en letvægts Add-on/Docker-container ([`DKAnord/aula-local-engine`](https://github.com/DKAnord/aula-local-engine)), og HA-broen i HACS ([`DKAnord/aula-smart-ha`](https://github.com/DKAnord/aula-smart-ha)) udstiller den som en indbygget `ai_task`-entitet og valgfri entiteter/kort - samme model som Frigate, Whisper og Music Assistant.
 
 ---
 
