@@ -79,7 +79,7 @@
     },
     "parse_text": {
       "name": "Analyser dansk tekst lokalt",
-      "description": "Sender vilkårlig dansk skoletekst til aula-local-engine og returnerer strukturerede huskeliste- og forældreopgaver uden sky-AI.",
+      "description": "Sender vilkårlig dansk skoletekst til aula-local-engine og returnerer strukturerede huskeliste- og forældreopgaver uden cloud-AI.",
       "fields": {
         "text": {
           "name": "Tekst",

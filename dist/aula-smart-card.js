@@ -5600,7 +5600,7 @@ if (!window.customCards.some((c) => c.type === "aula-smart-card")) {
     type: "aula-smart-card",
     name: "Aula Smart (Local)",
     description:
-      "Lokal dansk skoletaske-, ugeplan-, skema-, børnestatus- og skoleseddel-oversigt uden sky-AI.",
+      "Lokal dansk skoletaske-, ugeplan-, skema-, børnestatus- og skoleseddel-oversigt uden cloud-AI.",
     preview: true,
   });
 }

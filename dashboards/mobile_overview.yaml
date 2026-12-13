@@ -3,7 +3,7 @@
 # Indsæt som en ny visning (View) i dit Home Assistant-dashboard,
 # eller kopiér enkeltkortene direkte i UI-editoren.
 # Alle entiteter, fødselsdage, samtaler og ugeplaner auto-opdages som standard
-# - ingen YAML-skabeloner eller sky-AI nødvendige!
+# - ingen YAML-skabeloner eller cloud-AI nødvendige!
 
 title: Skole & Aula
 path: aula-mobil

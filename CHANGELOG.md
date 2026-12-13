@@ -46,7 +46,7 @@
 ## 0.1.0 - Første udgivelse
 
 - **Zero-YAML Config Flow & Options Flow:** Auto-opdager `aula-local-engine` samt 1–4+ børnesensorer og skoleskema-kalendere fra Aula-integrationen.
-- **100 % lokal analyse uden sky-AI:** Drevet af `skole-parser` (MIT, [`taskero-dk/skole-parser`](https://github.com/taskero-dk/skole-parser)) med ugeplaner, skema-sikkerhedsnet, kryds-kilde reconciler (`reconcileFamilyAulaPlan`), automatisk `I dag → I morgen`-skift (`Gået`/`Tjekket ud`/aftenvindue) og støjfri opslag/besked-triage (100 % read-only).
+- **100 % lokal analyse uden cloud-AI:** Drevet af `skole-parser` (MIT, [`taskero-dk/skole-parser`](https://github.com/taskero-dk/skole-parser)) med ugeplaner, skema-sikkerhedsnet, kryds-kilde reconciler (`reconcileFamilyAulaPlan`), automatisk `I dag → I morgen`-skift (`Gået`/`Tjekket ud`/aftenvindue) og støjfri opslag/besked-triage (100 % read-only).
 - **Native Home Assistant-entiteter (0 template-sensorer):** `sensor.*`, `binary_sensor.aula_smart_local_klar_til_skole`, `button.aula_smart_local_opdater_nu`, afkrydsbare `todo.*`-lister og native `calendar.aula_smart_local_skolekalender`.
 - **Services:** `aula_smart.refresh`, `aula_smart.parse_text` og `aula_smart.parse_media` (lokal PDF-tekst + dansk Tesseract OCR).
 - **Adaptivt Lovelace-kort (`custom:aula-smart-card`) + Visual Card Editor:** 3 layouts (`standard`, `compact`, `wall_tablet`), 4 temaer (`auto`, `nordic_pine`, `ocean_slate`, `warm_clay`), `demo_children: 1..4` og 4 færdige dashboard-skabeloner i `dashboards/`.
