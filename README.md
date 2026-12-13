@@ -9,11 +9,17 @@
 
 **100 % lokal dansk Aula-motor (`ai_task`) og valgfri familiepakke i Home Assistant - uden cloud-AI, API-nøgler eller tung lokal LLM.**
 
+### Sådan hænger delene sammen (du installerer kun 2 ting)
+```text
+[1. Add-on: aula-local-engine] ──▶ [2. HACS: aula-smart-ha (denne)] ──▶ [3. Home Assistant]
+    Kører analysen lokalt            Giver HA en lokal ai_task            • Kun motor: vælg i PHome Aula / automationer
+    (~40 MB RAM, 0 cloud-AI)         (+ valgfri lister, kalender & kort)  • Fuld pakke: tilføj egne børn fra scaarup/aula
+```
+*Selve sprogmotoren ([`taskero-dk/skole-parser`](https://github.com/taskero-dk/skole-parser), MIT) er allerede pakket ind i Add-on'en - du skal aldrig installere den selv.*
+
 ### To måder at bruge integrationen på
 1. **Kun lokal `ai_task`-motor (0 ekstra Aula-sensorer):** Lad børnefeltet stå tomt i opsætningen. Så får du kun `ai_task.aula_smart_local_lokal_skole_parser` + `motorstatus`, som kan vælges direkte i Home Assistants `ai_task.generate_data` - både i egne automationer/scripts og som 100 % lokal AI-erstatning i andre Aula-integrationer (fx PHome Aula). Ingen cloud-AI, ingen Ollama/GPU (~40 MB RAM) og `0` ekstra kald mod Aula.
 2. **Fuld lokal Aula-pakke (valgfrit):** Vælg dine [`scaarup/aula`](https://github.com/scaarup/aula)-børnesensorer for også at få huskelister, forældreopgaver, ugeplanlæser med Tap-to-Source, renset man–fre-skema, fødselsdage, skole-hjem-samtaler, lur-tidslinje til dagtilbud, lokal PDF-/seddel-scanner, native `todo.*` / `calendar.*`-entiteter, 6 støjfri Blueprints og det medfølgende dashboard-kort (`custom:aula-smart-card`).
-
-Drevet lokalt af den MIT-licenserede [`skole-parser`](https://github.com/taskero-dk/skole-parser) via [`DKAnord/aula-local-engine`](https://github.com/DKAnord/aula-local-engine).
 
 ---
 
