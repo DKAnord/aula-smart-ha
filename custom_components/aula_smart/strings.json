@@ -36,14 +36,13 @@
         },
         "data_description": {
           "engine_url": "For the HAOS Add-on, check Add-on → Info → Hostname and enter http://[hostname]:8787. For Docker, use http://aula-local-engine:8787 (shared Docker network) or http://127.0.0.1:8787 (host network).",
-          "selected_sensors": "Select all Aula child sensors to monitor. Matching timetable calendars are discovered automatically."
+          "selected_sensors": "Select all Aula child sensors to monitor (matching timetable calendars are discovered automatically), or leave empty for Engine-only mode (local ai_task entity + parse services)."
         }
       }
     },
     "error": {
       "cannot_connect": "Could not reach aula-local-engine at the given URL. Make sure the Add-on is running and verify Add-on → Info → Hostname.",
-      "invalid_url": "Enter a valid http:// or https:// URL with a hostname and no credentials, query string, or fragment (e.g. http://77e7bd71-aula-local-engine:8787).",
-      "no_children_selected": "Please select at least one Aula child sensor."
+      "invalid_url": "Enter a valid http:// or https:// URL with a hostname and no credentials, query string, or fragment (e.g. http://77e7bd71-aula-local-engine:8787)."
     },
     "abort": {
       "already_configured": "This Aula Local Engine is already configured.",

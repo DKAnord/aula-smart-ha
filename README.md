@@ -5,7 +5,7 @@
 
 > **English summary:** 100% local, zero-cloud Danish school & daycare analysis engine (`ai_task`) plus optional native entities, blueprints, and Lovelace card for Home Assistant.
 > Use it **Engine-only (0 children)** as a drop-in local `ai_task` replacement for cloud AI (Gemini/OpenAI) or heavy LLMs in any Home Assistant automation or Aula companion integration - or select your [`scaarup/aula`](https://github.com/scaarup/aula) children for packing lists, parent tasks, native `todo.*` / `calendar.*` entities, and an optional dashboard card.
-> Powered locally by the MIT-licensed [`skole-parser`](https://github.com/taskero-dk/skole-parser) via [`DKAnord/aula-local-engine`](https://github.com/DKAnord/aula-local-engine) (100% read-only against Aula, ~40 MB RAM, `< 50 ms`).
+> Powered locally by the MIT-licensed [`skole-parser`](https://github.com/taskero-dk/skole-parser) via [`DKAnord/aula-local-engine`](https://github.com/DKAnord/aula-local-engine) (100% read-only against Aula, ~105 MB RSS / ~23 MB V8-heap, `< 50 ms`).
 
 **100 % lokal dansk Aula-motor (`ai_task`) og valgfri familiepakke i Home Assistant - uden cloud-AI, API-nøgler eller tung lokal LLM.**
 
@@ -13,12 +13,12 @@
 ```text
 [1. Add-on: aula-local-engine] ──▶ [2. HACS: aula-smart-ha (denne)] ──▶ [3. Home Assistant]
     Kører analysen lokalt            Giver HA en lokal ai_task            • Kun motor: vælg i PHome Aula / automationer
-    (~40 MB RAM, 0 cloud-AI)         (+ valgfri lister, kalender & kort)  • Fuld pakke: tilføj egne børn fra scaarup/aula
+    (~105 MB RSS / ~23 MB V8-heap)   (+ valgfri lister, kalender & kort)  • Fuld pakke: tilføj egne børn fra scaarup/aula
 ```
 *Selve sprogmotoren ([`taskero-dk/skole-parser`](https://github.com/taskero-dk/skole-parser), MIT) er allerede pakket ind i Add-on'en - du skal aldrig installere den selv.*
 
 ### To måder at bruge integrationen på
-1. **Kun lokal `ai_task`-motor (0 ekstra Aula-sensorer):** Lad børnefeltet stå tomt i opsætningen. Så får du kun `ai_task.aula_smart_local_lokal_skole_parser` + `motorstatus`, som kan vælges direkte i Home Assistants `ai_task.generate_data` - både i egne automationer/scripts og som 100 % lokal AI-erstatning i andre Aula-integrationer (fx PHome Aula). Ingen cloud-AI, ingen Ollama/GPU (~40 MB RAM) og `0` ekstra kald mod Aula.
+1. **Kun lokal `ai_task`-motor (0 ekstra Aula-sensorer):** Lad børnefeltet stå tomt i opsætningen. Så får du kun `ai_task.aula_smart_local_lokal_skole_parser` + `motorstatus`, som kan vælges direkte i Home Assistants `ai_task.generate_data` - både i egne automationer/scripts og som 100 % lokal AI-erstatning i andre Aula-integrationer (fx PHome Aula). Ingen cloud-AI, ingen Ollama/GPU (~105 MB RSS / ~23 MB V8-heap før OCR/ONNX) og `0` ekstra kald mod Aula.
 2. **Fuld lokal Aula-pakke (valgfrit):** Vælg dine [`scaarup/aula`](https://github.com/scaarup/aula)-børnesensorer for også at få huskelister, forældreopgaver, ugeplanlæser med Tap-to-Source, renset man–fre-skema, fødselsdage, skole-hjem-samtaler, lur-tidslinje til dagtilbud, lokal PDF-/seddel-scanner, native `todo.*` / `calendar.*`-entiteter, 6 støjfri Blueprints og det medfølgende dashboard-kort (`custom:aula-smart-card`).
 
 ---
@@ -71,7 +71,7 @@ Klik **Tilføj**, installer **Aula Local Engine (skole-parser)** og klik **Start
 
 ## Entiteter du får ud af boksen (byg også dine egne kort)
 
-Du behøver **ikke** bruge det medfølgende custom card. Integrationen opretter 10 samlede familieentiteter + 3 entiteter pr. barn (f.eks. 19 entiteter for 3 børn) på tværs af 13 entitetstyper med flade, læsevenlige attributter - klar til standard **Tile**, **To-Do**, **Calendar**, **Markdown**, **Mushroom**, **Bubble Card** og automationer/TTS:
+Du behøver **ikke** bruge det medfølgende custom card. Integrationen opretter 11 samlede familieentiteter + 3 entiteter pr. barn (f.eks. 20 entiteter for 3 børn på HA 2025.8+) på tværs af 14 entitetstyper med flade, læsevenlige attributter - klar til standard **Tile**, **To-Do**, **Calendar**, **Markdown**, **Mushroom**, **Bubble Card** og automationer/TTS:
 
 | Entitet | Tilstand (`state`) | Flade attributter og brug til egne kort |
 | --- | --- | --- |
@@ -94,7 +94,7 @@ Du behøver **ikke** bruge det medfølgende custom card. Integrationen opretter 
 
 ---
 
-## Dashboard-kortet `custom:aula-smart-card` (v0.6.0)
+## Dashboard-kortet `custom:aula-smart-card` (v0.6.4)
 
 Kortet registreres automatisk ved opstart på integrationens egen statiske sti (`/aula_smart/aula-smart-card.js`, rører ikke `/config/www/`), understøtter HA Sections auto-højde (ingen overlappende kort) og har en komplet **Visual Card Editor** i Home Assistant UI - 100 % pick-and-choose uden én linje YAML.
 
@@ -129,7 +129,7 @@ Kortet registreres automatisk ved opstart på integrationens egen statiske sti (
   - `show_search` - lokal hurtigsøgning (`🔍`)
   - `show_completed` - afkrydsede punkter
   - `show_refresh_button` - opdater-knap (`↻`)
-- **Indbygget demo-tilstand (`demo_children: 1..4`):** Sæt `demo_children: 1`, `2`, `3` eller `4` i editoren for straks at afprøve hele v0.6.0-oplevelsen (inkl. Papir & Ler-layout, ugeplaner, man–fre-skema, fødselsdage, booket samtale og lur-chip til dagtilbud) med anonymiserede danske demodata.
+- **Indbygget demo-tilstand (`demo_children: 1..4`):** Sæt `demo_children: 1`, `2`, `3` eller `4` i editoren for straks at afprøve hele v0.6.4-oplevelsen (inkl. Papir & Ler-layout, ugeplaner, man–fre-skema, fødselsdage, booket samtale og lur-chip til dagtilbud) med anonymiserede danske demodata.
 
 ```yaml
 type: custom:aula-smart-card

@@ -16,6 +16,7 @@ from homeassistant.util import dt as dt_util
 from .aula_collector import _clean_attr_str
 from .const import DOMAIN, MAX_ACTION_ID_LENGTH, MAX_DRAFT_ITEMS
 from .coordinator import AulaSmartCoordinator
+from .diagnostics import sanitize_last_error
 from .engine_client import EngineConnectionError
 from .rich_data import async_collect_rich_data
 
@@ -38,6 +39,11 @@ def _resolve_coordinator(hass: HomeAssistant, entry_id: str | None = None) -> Au
 def _strip_data_url_prefix(raw_b64: str) -> str:
     text = raw_b64.strip()
     return text.split(",", 1)[1].strip() if text.startswith("data:") and "," in text[:120] else text
+
+
+def _decode_base64(raw_b64: str) -> bytes:
+    """Decode validated base64 payload on an executor thread."""
+    return base64.b64decode(raw_b64, validate=True)
 
 
 def _draft_action_view(action: dict[str, Any]) -> dict[str, Any]:
@@ -74,7 +80,9 @@ async def ws_get_rich_data(
         payload = await async_collect_rich_data(hass, coordinator)
     except Exception as err:  # noqa: BLE001
         _LOGGER.exception("Failed collecting rich data: %s", err)
-        connection.send_error(msg["id"], "rich_data_error", str(err))
+        connection.send_error(
+            msg["id"], "rich_data_error", "Failed to collect rich Aula data."
+        )
         return
     connection.send_result(msg["id"], payload)
 
@@ -92,17 +100,20 @@ async def ws_get_rich_data(
 async def ws_parse_upload(
     hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
 ) -> None:
-    """Parse an uploaded paper slip photo or PDF locally WITHOUT saving yet."""
+    """Parse an uploaded paper slip photo or PDF locally WITHOUT saving yet.
+
+    Intentionally available to non-admin authenticated household users/tablets.
+    """
     coordinator = _resolve_coordinator(hass, msg.get("entry_id"))
     if coordinator is None:
         connection.send_error(msg["id"], "not_configured", "Aula Smart (Local) is not configured.")
         return
     raw_b64 = _strip_data_url_prefix(str(msg["content_base64"]))
-    if len(raw_b64.encode("ascii", errors="ignore")) > MAX_UPLOAD_BASE64_BYTES:
+    if len(raw_b64) > MAX_UPLOAD_BASE64_BYTES:
         connection.send_error(msg["id"], "payload_too_large", "Uploaded file exceeds the 10 MB limit.")
         return
     try:
-        content_bytes = base64.b64decode(raw_b64, validate=True)
+        content_bytes = await hass.async_add_executor_job(_decode_base64, raw_b64)
     except (binascii.Error, ValueError):
         connection.send_error(msg["id"], "invalid_base64", "Invalid base64 upload content.")
         return
@@ -119,7 +130,11 @@ async def ws_parse_upload(
             subject_hint=_clean_attr_str(msg.get("title"), 140),
         )
     except EngineConnectionError as err:
-        connection.send_error(msg["id"], "engine_error", str(err))
+        _LOGGER.warning("Local engine error during upload parse: %s", err)
+        reason = sanitize_last_error(err) or "engine_error"
+        connection.send_error(
+            msg["id"], "engine_error", f"Aula Local Engine unavailable ({reason})."
+        )
         return
     draft_actions = [_draft_action_view(a) for a in (result.get("actions") or [])[:MAX_DRAFT_ITEMS] if isinstance(a, dict)]
     connection.send_result(msg["id"], {"ok": True, "extraction": result.get("extraction") or {}, "draft_actions": draft_actions})
@@ -130,14 +145,17 @@ async def ws_parse_upload(
     vol.Optional("title"): vol.Any(str, None),
     vol.Optional("child"): vol.Any(str, None),
     vol.Optional("is_ocr", default=False): bool,
-    vol.Required("items"): list,
+    vol.Required("items"): [dict],
     vol.Optional("entry_id"): str,
 })
 @websocket_api.async_response
 async def ws_save_draft(
     hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
 ) -> None:
-    """Persist user-confirmed slip draft items and refresh entities immediately."""
+    """Persist user-confirmed slip draft items and refresh entities immediately.
+
+    Intentionally available to non-admin authenticated household users/tablets.
+    """
     coordinator = _resolve_coordinator(hass, msg.get("entry_id"))
     if coordinator is None:
         connection.send_error(msg["id"], "not_configured", "Aula Smart (Local) is not configured.")

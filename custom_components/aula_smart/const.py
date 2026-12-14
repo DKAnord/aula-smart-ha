@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 DOMAIN = "aula_smart"
-VERSION = "0.6.3"
+VERSION = "0.6.4"
 
 PLATFORMS = ["sensor", "todo", "calendar", "binary_sensor", "button"]
 
@@ -57,4 +57,6 @@ MAX_DISMISSED_IDS = 500
 MAX_ACTION_ID_LENGTH = 128
 MAX_DRAFT_ITEMS = 25
 MAX_MEDIA_FILE_BYTES = 10 * 1024 * 1024
+MAX_PARSE_TEXT_CHARS = 50000
+MAX_NOTE_TEXT_CHARS = 12000
 INST_PROFILE_IDS_KEY = f"{DOMAIN}_inst_profile_ids"

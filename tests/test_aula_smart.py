@@ -31,6 +31,7 @@ def _install_ha_stubs() -> None:
         return
 
     ha = types.ModuleType("homeassistant")
+    ha_const = types.ModuleType("homeassistant.const")
     core = types.ModuleType("homeassistant.core")
     util = types.ModuleType("homeassistant.util")
     dt_mod = types.ModuleType("homeassistant.util.dt")
@@ -49,6 +50,16 @@ def _install_ha_stubs() -> None:
     uc_mod = types.ModuleType("homeassistant.helpers.update_coordinator")
     ev_mod = types.ModuleType("homeassistant.helpers.event")
     st_mod = types.ModuleType("homeassistant.helpers.storage")
+
+    class Platform:
+        SENSOR = "sensor"
+        TODO = "todo"
+        CALENDAR = "calendar"
+        BINARY_SENSOR = "binary_sensor"
+        BUTTON = "button"
+        AI_TASK = "ai_task"
+
+    ha_const.Platform = Platform
 
     class HomeAssistant:
         pass
@@ -129,11 +140,13 @@ def _install_ha_stubs() -> None:
             data=None,
             options=None,
             unique_id: str | None = None,
+            title: str = "Aula Smart (Local)",
         ):
             self.entry_id = entry_id
             self.data = data or {}
             self.options = options or {}
             self.unique_id = unique_id
+            self.title = title
             self._unload_callbacks = []
             self._update_listeners = []
 
@@ -197,11 +210,23 @@ def _install_ha_stubs() -> None:
         def async_abort(self, *, reason: str):
             return {"type": "abort", "reason": reason}
 
-        def async_update_reload_and_abort(self, entry, *, unique_id=None, data_updates=None):
+        def async_update_reload_and_abort(
+            self,
+            entry,
+            *,
+            unique_id=None,
+            title=None,
+            data_updates=None,
+            options=None,
+        ):
             if unique_id is not None:
                 entry.unique_id = unique_id
+            if title is not None:
+                entry.title = title
             if data_updates:
                 entry.data = {**entry.data, **data_updates}
+            if options is not None:
+                entry.options = dict(options)
             return {
                 "type": "abort",
                 "reason": "reconfigure_successful",
@@ -324,7 +349,15 @@ def _install_ha_stubs() -> None:
         GENERATE_DATA = 1
         SUPPORT_ATTACHMENTS = 2
 
-    class AITaskEntity:
+    class _BaseStubEntity:
+        @property
+        def available(self) -> bool:
+            return True
+
+        async def async_added_to_hass(self) -> None:
+            self._base_entity_added = True
+
+    class AITaskEntity(_BaseStubEntity):
         entity_id = "ai_task.aula_smart_local_lokal_skole_parser"
 
     @dataclass
@@ -377,12 +410,20 @@ def _install_ha_stubs() -> None:
     entity_mod.EntityCategory = EntityCategory
     ep_mod.AddEntitiesCallback = object
 
-    class CoordinatorEntity:
+    class CoordinatorEntity(_BaseStubEntity):
         def __class_getitem__(cls, _item):
             return cls
 
         def __init__(self, coordinator):
             self.coordinator = coordinator
+
+        @property
+        def available(self) -> bool:
+            return bool(getattr(self.coordinator, "last_update_success", True))
+
+        async def async_added_to_hass(self) -> None:
+            self._coordinator_listener_added = True
+            await super().async_added_to_hass()
 
     class DataUpdateCoordinator:
         def __class_getitem__(cls, _item):
@@ -431,6 +472,8 @@ def _install_ha_stubs() -> None:
             vol_mod.Required = lambda k, default=None: k
             vol_mod.Optional = lambda k, default=None: k
             vol_mod.Any = lambda *args: args
+            vol_mod.All = lambda *args: args
+            vol_mod.Length = lambda min=None, max=None: ("Length", min, max)
             vol_mod.In = lambda vals: vals
             vol_mod.Schema = lambda s: s
             sys.modules["voluptuous"] = vol_mod
@@ -462,6 +505,7 @@ def _install_ha_stubs() -> None:
 
     for name, mod in [
         ("homeassistant", ha),
+        ("homeassistant.const", ha_const),
         ("homeassistant.core", core),
         ("homeassistant.util", util),
         ("homeassistant.util.dt", dt_mod),
@@ -619,7 +663,7 @@ class TestCollectorAndEntities(unittest.TestCase):
 
     def test_platforms_include_binary_sensor_and_button(self) -> None:
         manifest = json.loads((COMP_DIR / "manifest.json").read_text("utf-8"))
-        self.assertEqual(self.const_mod.VERSION, "0.6.3")
+        self.assertEqual(self.const_mod.VERSION, "0.6.4")
         self.assertEqual(manifest["version"], self.const_mod.VERSION)
         for platform in ("sensor", "todo", "calendar", "binary_sensor", "button"):
             self.assertIn(platform, self.const_mod.PLATFORMS)
@@ -1974,6 +2018,9 @@ class TestV050RichDataAndWebSocket(unittest.TestCase):
             data = {}
             _ws_commands = []
 
+            async def async_add_executor_job(self, fn, *args):
+                return fn(*args)
+
         class FakeClient:
             def __init__(self):
                 self.parse_calls = []
@@ -2734,9 +2781,13 @@ class TestConfigFlowLifecycleAndEdgeCases(unittest.TestCase):
         client = SimpleNamespace(
             async_parse_document=AsyncMock(side_effect=self.engine_mod.EngineConnectionError("boom")),
         )
+        async def _ws_exec(fn, *args):
+            return fn(*args)
+
         hass = SimpleNamespace(
             states=SimpleNamespace(get=lambda _e: None, async_all=lambda _d=None: []),
             data={},
+            async_add_executor_job=_ws_exec,
         )
         coord = self.coord_mod.AulaSmartCoordinator(hass, entry, client)
         coord.async_force_refresh = AsyncMock()
@@ -2872,9 +2923,13 @@ class TestConfigFlowLifecycleAndEdgeCases(unittest.TestCase):
                 }
             ),
         )
+        async def _ws_exec(fn, *args):
+            return fn(*args)
+
         hass = SimpleNamespace(
             states=SimpleNamespace(get=lambda _e: None, async_all=lambda _d=None: []),
             data={},
+            async_add_executor_job=_ws_exec,
         )
         coord = self.coord_mod.AulaSmartCoordinator(hass, entry, client)
 
@@ -3187,9 +3242,13 @@ class TestDaycareMultiChildAndFeedbackFlow(unittest.TestCase):
                 ]
             ),
         )
+        async def _ws_exec(fn, *args):
+            return fn(*args)
+
         hass = SimpleNamespace(
             states=SimpleNamespace(get=lambda _e: None, async_all=lambda _d=None: []),
             data={},
+            async_add_executor_job=_ws_exec,
         )
         coord = self.coord_mod.AulaSmartCoordinator(hass, entry, client)
         coord._store.async_save = AsyncMock()
@@ -3272,9 +3331,13 @@ class TestDaycareMultiChildAndFeedbackFlow(unittest.TestCase):
             async_health=AsyncMock(return_value=health_ok),
             async_reconcile=AsyncMock(),
         )
+        async def _ws_exec(fn, *args):
+            return fn(*args)
+
         hass = SimpleNamespace(
             states=SimpleNamespace(get=lambda _e: None, async_all=lambda _d=None: []),
             data={},
+            async_add_executor_job=_ws_exec,
         )
         coord = self.coord_mod.AulaSmartCoordinator(hass, entry, client)
         coord._had_week_plans = {"emil": True, "freja": True}
@@ -3927,6 +3990,304 @@ class TestDaycareMultiChildAndFeedbackFlow(unittest.TestCase):
             ]
         )
         self.assertEqual([d["id"] for d in deduped], ["c1", "c2", "c3", "p2"])
+
+    def test_v064_audit_fixes_mro_reconfigure_lovelace_ws_and_text_caps(self) -> None:
+        """Verify v0.6.4 audit fixes: MRO/device_info/mime, reconfigure title+options, Lovelace, WS, caps."""
+        import base64
+        import tempfile
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock, patch
+        from homeassistant.components import ai_task as ha_ai_task
+        from homeassistant.config_entries import ConfigEntry
+        from homeassistant.exceptions import HomeAssistantError
+        from homeassistant.helpers.device_registry import DeviceEntryType
+        from homeassistant.helpers.update_coordinator import CoordinatorEntity
+
+        ai_mod = _load_submodule("ai_task")
+        init_mod = _load_submodule("__init__")
+        cf_mod = _load_submodule("config_flow")
+        ws_mod = _load_submodule("websocket_api")
+        coord_mod = _load_submodule("coordinator")
+        const_mod = _load_submodule("const")
+        engine_mod = _load_submodule("engine_client")
+        sh_mod = _load_submodule("sensor_helpers")
+
+        # 1) AulaLocalAITaskEntity MRO, available, async_added_to_hass, shared device_info, off-loop mime
+        mro = ai_mod.AulaLocalAITaskEntity.__mro__
+        self.assertLess(mro.index(CoordinatorEntity), mro.index(ha_ai_task.AITaskEntity))
+
+        fake_coord = SimpleNamespace(last_update_success=False, client=None, _opt=lambda _k, d=None: d)
+        entry = ConfigEntry(entry_id="e_ai_mro", data={const_mod.CONF_ENGINE_URL: "http://engine:8787"})
+        ai_ent = ai_mod.AulaLocalAITaskEntity(fake_coord, entry)
+        self.assertFalse(ai_ent.available)
+        fake_coord.last_update_success = True
+        self.assertTrue(ai_ent.available)
+        asyncio.run(ai_ent.async_added_to_hass())
+        self.assertTrue(getattr(ai_ent, "_coordinator_listener_added", False))
+
+        expected_dev = sh_mod.device_info(entry)
+        self.assertEqual(ai_ent._attr_device_info, expected_dev)
+        self.assertEqual(ai_ent._attr_device_info["manufacturer"], "DKAnord / skole-parser")
+        self.assertEqual(ai_ent._attr_device_info["model"], "Local Engine")
+        self.assertEqual(ai_ent._attr_device_info["entry_type"], DeviceEntryType.SERVICE)
+
+        with tempfile.NamedTemporaryFile(suffix=".pdf", delete=False) as tmp:
+            tmp.write(b"%PDF-1.4 mime-test")
+            tmp_path = Path(tmp.name)
+        try:
+            raw_bytes, guessed_mime = ai_mod._read_attachment_bytes(tmp_path)
+            self.assertEqual(raw_bytes, b"%PDF-1.4 mime-test")
+            self.assertEqual(guessed_mime, "application/pdf")
+        finally:
+            tmp_path.unlink(missing_ok=True)
+
+        # 2) Zero-I/O _active_platforms (no importlib.util in __init__)
+        init_src = (COMP_DIR / "__init__.py").read_text("utf-8")
+        self.assertNotIn("importlib.util", init_src)
+        self.assertNotIn("find_spec", init_src)
+
+        # 3) Lovelace auto-resource registration: dict (2024.12-2025.1) + async_load + YAML guard + object (2025.2+)
+        class _FakeResCol:
+            def __init__(self, *, loaded=False, allow_create=True):
+                self.loaded = loaded
+                self.load_calls = 0
+                self.items = []
+                if not allow_create:
+                    self._no_create = True
+
+            async def async_load(self):
+                self.load_calls += 1
+                self.loaded = True
+
+            def async_items(self):
+                return list(self.items)
+
+            async def async_create_item(self, item):
+                self.items.append({"id": f"r{len(self.items) + 1}", **item})
+
+        async def _exec(fn, *args):
+            return fn(*args)
+
+        class _FakeHttp:
+            async def async_register_static_paths(self, _cfgs):
+                return None
+
+        # 3a) Legacy dict hass.data["lovelace"] with loaded=False
+        col_dict = _FakeResCol(loaded=False)
+        hass_dict = SimpleNamespace(
+            data={"lovelace": {"resources": col_dict}},
+            http=_FakeHttp(),
+            async_add_executor_job=_exec,
+        )
+        asyncio.run(init_mod._async_register_frontend_card(hass_dict))
+        self.assertEqual(col_dict.load_calls, 1)
+        self.assertEqual(len(col_dict.items), 1)
+        self.assertEqual(col_dict.items[0]["url"], f"{const_mod.CARD_URL_PATH}?v={const_mod.VERSION}")
+
+        # 3b) Modern LovelaceData object (2025.2+) with loaded=False
+        col_obj = _FakeResCol(loaded=False)
+        hass_obj = SimpleNamespace(
+            data={"lovelace": SimpleNamespace(resources=col_obj)},
+            http=_FakeHttp(),
+            async_add_executor_job=_exec,
+        )
+        asyncio.run(init_mod._async_register_frontend_card(hass_obj))
+        self.assertEqual(col_obj.load_calls, 1)
+        self.assertEqual(len(col_obj.items), 1)
+
+        # 3c) YAML-mode collection without async_create_item does not raise
+        yaml_col = SimpleNamespace(loaded=True, async_items=lambda: [])
+        hass_yaml = SimpleNamespace(
+            data={"lovelace": SimpleNamespace(resources=yaml_col)},
+            http=_FakeHttp(),
+            async_add_executor_job=_exec,
+        )
+        asyncio.run(init_mod._async_register_frontend_card(hass_yaml))
+        self.assertTrue(hass_yaml.data.get(init_mod._CARD_REGISTERED_KEY))
+
+        # 4) Explicit empty schema on refresh + parse_text 50k cap + async_add_note 12k cap
+        registered: dict[tuple[str, str], dict] = {}
+
+        class _SvcReg:
+            def has_service(self, d, s):
+                return (d, s) in registered
+
+            def async_register(self, d, s, handler, schema=None, supports_response=None, admin_only=False):
+                registered[(d, s)] = {"handler": handler, "schema": schema, "admin_only": admin_only}
+
+        svc_hass = SimpleNamespace(
+            data={},
+            services=_SvcReg(),
+            states=SimpleNamespace(get=lambda _e: None, async_all=lambda _d=None: []),
+        )
+        note_client = SimpleNamespace(async_parse_text=AsyncMock(return_value={"ok": True, "actions": []}))
+        note_coord = coord_mod.AulaSmartCoordinator(svc_hass, entry, note_client)
+        note_coord.async_force_refresh = AsyncMock()
+        svc_hass.data[const_mod.DOMAIN] = {entry.entry_id: note_coord}
+        init_mod._register_services(svc_hass)
+        self.assertIsNotNone(registered[(const_mod.DOMAIN, "refresh")]["schema"])
+
+        parse_handler = registered[(const_mod.DOMAIN, "parse_text")]["handler"]
+        from homeassistant.core import ServiceCall
+        with self.assertRaises(HomeAssistantError):
+            asyncio.run(
+                parse_handler(
+                    ServiceCall(const_mod.DOMAIN, "parse_text", {"text": "X" * (const_mod.MAX_PARSE_TEXT_CHARS + 1)})
+                )
+            )
+        asyncio.run(note_coord.async_add_note(note_id="n_big", text="A" * (const_mod.MAX_NOTE_TEXT_CHARS + 500)))
+        self.assertEqual(len(note_coord._notes[-1]["text"]), const_mod.MAX_NOTE_TEXT_CHARS)
+
+        # 5) Reconfigure clears stale CONF_CHILDREN in options and switches title Engine-only <-> Full
+        discovered = [
+            {
+                "name": "Freja",
+                "sensor_entity_id": "sensor.skole_freja",
+                "calendar_entity_id": "calendar.skoleskema_freja",
+                "institution_type": "school",
+            }
+        ]
+        reconf_entry = ConfigEntry(
+            entry_id="e_rec_title",
+            title="Aula Smart (Local)",
+            unique_id="aula_smart_http://aula-local-engine:8787",
+            data={
+                const_mod.CONF_ENGINE_URL: "http://aula-local-engine:8787",
+                const_mod.CONF_CHILDREN: discovered,
+            },
+            options={
+                const_mod.CONF_CHILDREN: discovered,
+                const_mod.CONF_SCAN_INTERVAL: 30,
+            },
+        )
+        reconf_flow = cf_mod.AulaSmartConfigFlow()
+        reconf_flow.hass = SimpleNamespace(
+            states=SimpleNamespace(async_all=lambda _d=None: [], get=lambda _e: None),
+            data={},
+        )
+        reconf_flow._reconfigure_entry = reconf_entry
+        reconf_flow._current_entries = [reconf_entry]
+        health_ok = engine_mod.EngineHealth(
+            ok=True, engine="aula-local-engine", version="0.1.0", parser_version="0.3.3",
+            ocr_enabled=True, ocr_available=True, onnx_enabled=False, onnx_available=False,
+            onnx_ready=False, onnx_model_id=None,
+        )
+        with (
+            patch.object(cf_mod, "discover_aula_children", return_value=discovered),
+            patch.object(cf_mod.AulaLocalEngineClient, "async_health", AsyncMock(return_value=health_ok)),
+        ):
+            r_engine_only = asyncio.run(
+                reconf_flow.async_step_reconfigure(
+                    {const_mod.CONF_ENGINE_URL: "http://aula-local-engine:8787", "selected_sensors": []}
+                )
+            )
+            self.assertEqual(r_engine_only["reason"], "reconfigure_successful")
+            self.assertEqual(reconf_entry.title, "Aula Smart (Local Engine)")
+            self.assertEqual(reconf_entry.data[const_mod.CONF_CHILDREN], [])
+            self.assertNotIn(const_mod.CONF_CHILDREN, reconf_entry.options)
+            self.assertEqual(reconf_entry.options[const_mod.CONF_SCAN_INTERVAL], 30)
+
+            r_full = asyncio.run(
+                reconf_flow.async_step_reconfigure(
+                    {const_mod.CONF_ENGINE_URL: "http://aula-local-engine:8787", "selected_sensors": ["sensor.skole_freja"]}
+                )
+            )
+            self.assertEqual(r_full["reason"], "reconfigure_successful")
+            self.assertEqual(reconf_entry.title, "Aula Smart (Local)")
+            self.assertEqual(len(reconf_entry.data[const_mod.CONF_CHILDREN]), 1)
+
+        # 6) WS base64 executor offload, size check before encode, engine_url redaction, save_draft [dict] schema
+        executor_calls: list[Any] = []
+
+        async def _tracking_exec(fn, *args):
+            executor_calls.append(fn)
+            return fn(*args)
+
+        class _WSConn:
+            def __init__(self):
+                self.results = {}
+                self.errors = {}
+
+            def send_result(self, mid, payload=None):
+                self.results[mid] = payload
+
+            def send_error(self, mid, code, message):
+                self.errors[mid] = (code, message)
+
+        ws_conn = _WSConn()
+        ws_client = SimpleNamespace(
+            async_parse_document=AsyncMock(
+                side_effect=engine_mod.EngineConnectionError(
+                    "Failed calling http://internal-secret-host:8787/v1/parse-document: connection refused"
+                )
+            )
+        )
+        ws_hass = SimpleNamespace(
+            states=SimpleNamespace(get=lambda _e: None, async_all=lambda _d=None: []),
+            data={},
+            async_add_executor_job=_tracking_exec,
+        )
+        ws_coord = coord_mod.AulaSmartCoordinator(ws_hass, entry, ws_client)
+        ws_hass.data[const_mod.DOMAIN] = {entry.entry_id: ws_coord}
+
+        # Oversized upload must fail BEFORE calling executor
+        asyncio.run(
+            ws_mod.ws_parse_upload(
+                ws_hass,
+                ws_conn,
+                {
+                    "id": 101,
+                    "type": "aula_smart/parse_upload",
+                    "filename": "big.pdf",
+                    "mime_type": "application/pdf",
+                    "content_base64": "A" * (ws_mod.MAX_UPLOAD_BASE64_BYTES + 1),
+                },
+            )
+        )
+        self.assertEqual(ws_conn.errors[101][0], "payload_too_large")
+        self.assertEqual(len(executor_calls), 0)
+
+        # Valid base64 offloads decode to executor and redacts engine_url from error message
+        asyncio.run(
+            ws_mod.ws_parse_upload(
+                ws_hass,
+                ws_conn,
+                {
+                    "id": 102,
+                    "type": "aula_smart/parse_upload",
+                    "filename": "slip.pdf",
+                    "mime_type": "application/pdf",
+                    "content_base64": base64.b64encode(b"sample").decode("ascii"),
+                },
+            )
+        )
+        self.assertEqual(len(executor_calls), 1)
+        self.assertEqual(ws_conn.errors[102][0], "engine_error")
+        self.assertNotIn("internal-secret-host", ws_conn.errors[102][1])
+        self.assertIn("connection_error", ws_conn.errors[102][1])
+
+        # ws_get_rich_data redacts raw internal exception details
+        with patch.object(ws_mod, "async_collect_rich_data", AsyncMock(side_effect=RuntimeError("secret://internal"))):
+            asyncio.run(ws_mod.ws_get_rich_data(ws_hass, ws_conn, {"id": 103, "type": "aula_smart/get_rich_data"}))
+        self.assertEqual(ws_conn.errors[103][0], "rich_data_error")
+        self.assertNotIn("secret://internal", ws_conn.errors[103][1])
+
+        # ws_save_draft schema enforces list of dicts
+        save_schema = getattr(ws_mod.ws_save_draft, "_ws_schema", {})
+        items_validator = next(
+            v for k, v in save_schema.items() if str(getattr(k, "schema", k)) == "items"
+        )
+        self.assertEqual(items_validator, [dict])
+
+        # Translations: no unused no_children_selected key
+        for tf in (
+            COMP_DIR / "strings.json",
+            COMP_DIR / "translations" / "en.json",
+            COMP_DIR / "translations" / "da.json",
+        ):
+            parsed = json.loads(tf.read_text("utf-8"))
+            self.assertNotIn("no_children_selected", parsed["config"]["error"])
+            self.assertIn("ai_task", parsed["config"]["step"]["reconfigure"]["data_description"]["selected_sensors"])
 
 
 if __name__ == "__main__":

@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.6.4 - HA Core & HACS-hærdning (MRO, event-loop, Lovelace 2024.12+, WS-sikkerhed & reconfigure)
+
+- **Lokal `ai_task` (`ai_task.py`):**
+  - Retter arverækkefølgen (MRO) til `(CoordinatorEntity[AulaSmartCoordinator], ai_task.AITaskEntity)`, så `available`-tilstand og koordinator-opdateringer følger motorens status.
+  - Genbruger fælles `device_info(entry)` fra `sensor_helpers.py` (undgår Device Registry-konflikt) og flytter `mimetypes.guess_type()` ind i executor-tråden i `_read_attachment_bytes()`.
+- **Opstart, Lovelace & services (`__init__.py`, `coordinator.py`):**
+  - Erstatter synkron `importlib.util.find_spec()` på event-loopet med zero-I/O-tjek (`sys.modules` / `Platform.AI_TASK`).
+  - Retter automatisk Lovelace-ressourceregistrering for både HA 2024.12-2025.1 (`dict`) og 2025.2+ (`LovelaceData`), kalder `async_load()` før opslag og beskytter mod YAML-tilstand.
+  - Tilføjer eksplicit `vol.Schema({})` på `aula_smart.refresh`, 50.000 tegns maksgrænse på `aula_smart.parse_text` og 12.000 tegns loft på gemte noter i `coordinator.async_add_note()`.
+- **WebSocket-hærdning (`websocket_api.py`):**
+  - Tjekker 10 MB base64-grænsen før dekodning, flytter `base64.b64decode()` til executor-tråden, strammer `items`-skemaet i `aula_smart/save_draft` til `[dict]` og redakterer interne fejl/URL'er i `send_error` (bevarer adgang for husstandens tablets).
+- **Reconfigure, oversættelser & dokumentation (`config_flow.py`, `strings.json`, `translations/`, `README.md`, `aula-smart-card.js`):**
+  - Rydder eventuel gammel `children`-nøgle fra `options` og opdaterer integrationstitlen ved skift mellem Kun motor (0 børn) og Fuld pakke i Reconfigure.
+  - Fjerner ubrugt `no_children_selected`-oversættelsesnøgle, opdaterer `README.md` (RAM-tal, 11 familieentiteter / 14 entitetstyper, version `v0.6.4`) og skifter demo-SMS-nummer til `12345678`.
+
 ## 0.6.3 - Lokal `ai_task` ugeoverblik-opgradering (flerbørns-sektioner, linjeskift & `/v1/reconcile`-udstyrsregler)
 
 - **Lokal `ai_task` (`ai_task.aula_smart_local_lokal_skole_parser`):**

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import hashlib
-import importlib.util
 import logging
 import mimetypes
 from pathlib import Path
@@ -14,6 +13,7 @@ import voluptuous as vol
 
 from homeassistant.components.http import StaticPathConfig
 from homeassistant.config_entries import ConfigEntry
+from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant, ServiceCall, SupportsResponse
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import config_validation as cv
@@ -27,6 +27,7 @@ from .const import (
     DOMAIN,
     INST_PROFILE_IDS_KEY,
     MAX_MEDIA_FILE_BYTES,
+    MAX_PARSE_TEXT_CHARS,
     PLATFORMS,
     VERSION,
 )
@@ -47,15 +48,7 @@ _CARD_REGISTERED_KEY = f"{DOMAIN}_card_registered"
 def _active_platforms(*, engine_only: bool = False) -> list[str]:
     """Return supported HA platforms, adding ai_task when available (HA 2025.8+)."""
     platforms = ["sensor"] if engine_only else list(PLATFORMS)
-    has_ai_task = "homeassistant.components.ai_task" in sys.modules
-    if not has_ai_task:
-        try:
-            has_ai_task = (
-                importlib.util.find_spec("homeassistant.components.ai_task") is not None
-            )
-        except (ModuleNotFoundError, ValueError):
-            has_ai_task = False
-    if has_ai_task:
+    if "homeassistant.components.ai_task" in sys.modules or hasattr(Platform, "AI_TASK"):
         platforms.append("ai_task")
     return platforms
 
@@ -136,18 +129,25 @@ async def _async_register_frontend_card(hass: HomeAssistant) -> None:
 
     # Auto-add or version-bump Lovelace storage resource using static path
     try:
-        resources = hass.data.get("lovelace", None)
-        res_col = getattr(resources, "resources", None)
+        lovelace = hass.data.get("lovelace")
+        res_col = (
+            lovelace.get("resources")
+            if isinstance(lovelace, dict)
+            else getattr(lovelace, "resources", None)
+        )
         if res_col is not None and hasattr(res_col, "async_items"):
+            if not getattr(res_col, "loaded", True) and hasattr(res_col, "async_load"):
+                await res_col.async_load()
             target_url = f"{CARD_URL_PATH}?v={VERSION}"
             existing = list(res_col.async_items())
             matching = [
                 r for r in existing if str(r.get("url", "")).startswith(CARD_URL_PATH)
             ]
             if not matching:
-                await res_col.async_create_item(
-                    {"res_type": "module", "url": target_url}
-                )
+                if hasattr(res_col, "async_create_item"):
+                    await res_col.async_create_item(
+                        {"res_type": "module", "url": target_url}
+                    )
             elif (
                 matching[0].get("url") != target_url
                 and matching[0].get("id")
@@ -200,6 +200,10 @@ def _register_services(hass: HomeAssistant) -> None:
     async def handle_parse_text(call: ServiceCall) -> dict[str, Any]:
         coordinator = _get_first_coordinator(hass)
         text = str(call.data["text"])
+        if len(text) > MAX_PARSE_TEXT_CHARS:
+            raise HomeAssistantError(
+                f"Text exceeds maximum length of {MAX_PARSE_TEXT_CHARS} characters."
+            )
         child = call.data.get("child")
         title = call.data.get("title")
         source = str(call.data.get("source", "prose"))
@@ -273,14 +277,18 @@ def _register_services(hass: HomeAssistant) -> None:
             )
         return result
 
-    hass.services.async_register(DOMAIN, SERVICE_REFRESH, handle_refresh)
+    hass.services.async_register(
+        DOMAIN, SERVICE_REFRESH, handle_refresh, schema=vol.Schema({})
+    )
     hass.services.async_register(
         DOMAIN,
         SERVICE_PARSE_TEXT,
         handle_parse_text,
         schema=vol.Schema(
             {
-                vol.Required("text"): cv.string,
+                vol.Required("text"): vol.All(
+                    cv.string, vol.Length(max=MAX_PARSE_TEXT_CHARS)
+                ),
                 vol.Optional("child"): cv.string,
                 vol.Optional("title"): cv.string,
                 vol.Optional("source", default="prose"): vol.In(

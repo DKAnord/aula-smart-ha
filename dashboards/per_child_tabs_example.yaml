@@ -2,7 +2,7 @@
 # =========================================================
 # Viser hvordan du kombinerer et samlet familieoverblik med individuelle faner
 # pr. barn ved blot at sætte `child_filter` (eller vælge navnet i UI-editoren),
-# og skræddersyer v0.6.0-toggles til hhv. skolebarn og børnehave-/vuggestuebarn.
+# og skræddersyer v0.6.4-toggles til hhv. skolebarn og børnehave-/vuggestuebarn.
 #
 # Tip: Erstat "Freja" og "Noah" med dine egne børns fornavne som registreret i
 # integrationen - eller sæt `demo_children: 2` på kortene for at afprøve straks!

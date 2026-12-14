@@ -221,13 +221,28 @@ class AulaSmartConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 except EngineConnectionError:
                     errors["base"] = "cannot_connect"
                 else:
-                    return self.async_update_reload_and_abort(
-                        reconfigure_entry,
-                        unique_id=new_uid,
-                        data_updates={
+                    title = (
+                        "Aula Smart (Local)"
+                        if children
+                        else "Aula Smart (Local Engine)"
+                    )
+                    update_kwargs: dict[str, Any] = {
+                        "unique_id": new_uid,
+                        "title": title,
+                        "data_updates": {
                             CONF_ENGINE_URL: url,
                             CONF_CHILDREN: children,
                         },
+                    }
+                    if CONF_CHILDREN in reconfigure_entry.options:
+                        update_kwargs["options"] = {
+                            k: v
+                            for k, v in reconfigure_entry.options.items()
+                            if k != CONF_CHILDREN
+                        }
+                    return self.async_update_reload_and_abort(
+                        reconfigure_entry,
+                        **update_kwargs,
                     )
             current_url = str(user_input.get(CONF_ENGINE_URL) or current_url)
             default_sensors = selected_sensors

@@ -21,7 +21,8 @@ from .const import (
     COMPLETED_RETENTION_DAYS, CONF_CHILD_SENSOR, CONF_CHILDREN, CONF_ENABLE_POSTS,
     CONF_ENABLED_GEAR_RULES, CONF_EVENING_FLIP_HOUR, CONF_SCAN_INTERVAL, CONF_USE_ONNX_GATE,
     DEFAULT_EVENING_FLIP_HOUR, DEFAULT_GEAR_RULES, DEFAULT_SCAN_INTERVAL, DOMAIN,
-    MAX_ACTION_ID_LENGTH, MAX_DRAFT_ITEMS, MAX_NOTES_STORED, STORAGE_VERSION,
+    MAX_ACTION_ID_LENGTH, MAX_DRAFT_ITEMS, MAX_NOTE_TEXT_CHARS, MAX_NOTES_STORED,
+    STORAGE_VERSION,
 )
 from .engine_client import AulaLocalEngineClient, EngineConnectionError, EngineHealth
 from .rich_data import extract_sleep_by_child, format_sleep_summary
@@ -167,7 +168,12 @@ class AulaSmartCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         child: str | None = None, is_ocr: bool = False,
     ) -> None:
         """Store a parsed slip/manual note and trigger immediate reconciliation."""
-        entry: dict[str, Any] = {"id": note_id[:MAX_ACTION_ID_LENGTH], "publishedAt": dt_util.now().isoformat(), "text": text, "isOcr": is_ocr}
+        entry: dict[str, Any] = {
+            "id": note_id[:MAX_ACTION_ID_LENGTH],
+            "publishedAt": dt_util.now().isoformat(),
+            "text": text[:MAX_NOTE_TEXT_CHARS],
+            "isOcr": is_ocr,
+        }
         if title:
             entry["title"] = title[:140]
         if child:

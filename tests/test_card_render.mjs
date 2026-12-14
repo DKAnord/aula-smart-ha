@@ -138,8 +138,8 @@ assert.equal(
   "dist/aula-smart-card.js must be byte-identical to custom_components/aula_smart/frontend/aula-smart-card.js",
 );
 assert.ok(
-  srcBuf.toString("utf8").includes('const CARD_VERSION = "0.6.3";'),
-  "CARD_VERSION must be bumped to 0.6.3",
+  srcBuf.toString("utf8").includes('const CARD_VERSION = "0.6.4";'),
+  "CARD_VERSION must be bumped to 0.6.4",
 );
 
 const { CardClass, customCards } = loadCardClass();
@@ -254,7 +254,7 @@ for (const count of [1, 2, 3, 4]) {
     if (layout === "wall_tablet") {
       assert.ok(html.includes("tablet-grid"), "wall_tablet missing 2-column tablet-grid");
       assert.ok(html.includes("data-action=\"copy-mp\""), "wall_tablet missing MobilePay copy button");
-      assert.ok(html.includes("href=\"sms:20441188\""), "wall_tablet missing SMS RSVP link");
+      assert.ok(html.includes("href=\"sms:12345678\""), "wall_tablet missing SMS RSVP link");
       assert.ok(html.includes("Vis ren info"), "wall_tablet missing Silent-Inbox info toggle");
     }
   }

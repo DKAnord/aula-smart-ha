@@ -36,14 +36,13 @@
         },
         "data_description": {
           "engine_url": "For HAOS Add-on: se Add-on → Info → Værtsnavn og angiv http://[værtsnavn]:8787. Ved Docker bruges http://aula-local-engine:8787 (delt Docker-netværk) eller http://127.0.0.1:8787 (host-netværk).",
-          "selected_sensors": "Vælg alle Aula børnesensorer der skal følges. Tilhørende skemakalendere findes automatisk."
+          "selected_sensors": "Vælg alle Aula børnesensorer der skal følges (tilhørende skemakalendere findes automatisk), eller lad feltet stå tomt for Kun motor-tilstand (lokal ai_task-entitet + parse-tjenester)."
         }
       }
     },
     "error": {
       "cannot_connect": "Kunne ikke nå aula-local-engine på den angivne URL. Tjek at Add-on'en kører og tjek Add-on → Info → Værtsnavn.",
-      "invalid_url": "Angiv en gyldig http:// eller https:// URL med værtsnavn uden brugeroplysninger, forespørgsel eller fragment (f.eks. http://77e7bd71-aula-local-engine:8787).",
-      "no_children_selected": "Vælg mindst én Aula børnesensor."
+      "invalid_url": "Angiv en gyldig http:// eller https:// URL med værtsnavn uden brugeroplysninger, forespørgsel eller fragment (f.eks. http://77e7bd71-aula-local-engine:8787)."
     },
     "abort": {
       "already_configured": "Denne Aula Local Engine er allerede opsat.",

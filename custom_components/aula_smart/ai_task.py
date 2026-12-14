@@ -31,10 +31,10 @@ from .const import (
     DEFAULT_GEAR_RULES,
     DOMAIN,
     MAX_MEDIA_FILE_BYTES,
-    VERSION,
 )
 from .coordinator import AulaSmartCoordinator
 from .engine_client import EngineConnectionError
+from .sensor_helpers import device_info
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -444,8 +444,8 @@ def shape_structured_response(
     return out
 
 
-def _read_attachment_bytes(path: Path) -> bytes:
-    """Read an attachment file up to MAX_MEDIA_FILE_BYTES on an executor thread."""
+def _read_attachment_bytes(path: Path) -> tuple[bytes, str]:
+    """Read an attachment file and guess its MIME type off the event loop."""
     if not path.is_file():
         raise HomeAssistantError(f"Attachment file not found: {path.name}")
     size = path.stat().st_size
@@ -453,7 +453,8 @@ def _read_attachment_bytes(path: Path) -> bytes:
         raise HomeAssistantError(
             f"Attachment exceeds maximum size of {MAX_MEDIA_FILE_BYTES // (1024 * 1024)} MB"
         )
-    return path.read_bytes()
+    guessed_mime = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
+    return path.read_bytes(), guessed_mime
 
 
 async def async_setup_entry(
@@ -467,8 +468,8 @@ async def async_setup_entry(
 
 
 class AulaLocalAITaskEntity(
-    ai_task.AITaskEntity,
     CoordinatorEntity[AulaSmartCoordinator],
+    ai_task.AITaskEntity,
 ):
     """100 % local AI Task entity backed by aula-local-engine (skole-parser)."""
 
@@ -481,16 +482,10 @@ class AulaLocalAITaskEntity(
     )
 
     def __init__(self, coordinator: AulaSmartCoordinator, entry: ConfigEntry) -> None:
-        CoordinatorEntity.__init__(self, coordinator)
+        super().__init__(coordinator)
         self._entry = entry
         self._attr_unique_id = f"{entry.entry_id}_local_skole_parser_ai_task"
-        self._attr_device_info = {
-            "identifiers": {(DOMAIN, entry.entry_id)},
-            "name": "Aula Smart (Local)",
-            "manufacturer": "Aula Smart (Local)",
-            "model": "skole-parser",
-            "sw_version": VERSION,
-        }
+        self._attr_device_info = device_info(entry)
 
     async def _async_generate_data(
         self,
@@ -618,14 +613,10 @@ class AulaLocalAITaskEntity(
                 if not att_path:
                     continue
                 path_obj = Path(att_path)
-                content_bytes = await self.hass.async_add_executor_job(
+                content_bytes, guessed_mime = await self.hass.async_add_executor_job(
                     _read_attachment_bytes, path_obj
                 )
-                mime_type = (
-                    getattr(attachment, "mime_type", None)
-                    or mimetypes.guess_type(path_obj.name)[0]
-                    or "application/octet-stream"
-                )
+                mime_type = getattr(attachment, "mime_type", None) or guessed_mime
                 doc_parsed = await self.coordinator.client.async_parse_document(
                     filename=path_obj.name,
                     mime_type=mime_type,
