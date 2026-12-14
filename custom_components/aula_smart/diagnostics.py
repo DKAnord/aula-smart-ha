@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
@@ -18,7 +18,9 @@ from .const import (
     DOMAIN,
     VERSION,
 )
-from .coordinator import AulaSmartCoordinator
+
+if TYPE_CHECKING:
+    from .coordinator import AulaSmartCoordinator
 
 _HTTP_STATUS_RE = re.compile(r"\bHTTP\s+(\d{3})\b", re.IGNORECASE)
 

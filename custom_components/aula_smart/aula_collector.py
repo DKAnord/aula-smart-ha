@@ -187,14 +187,14 @@ def collect_children_status(
                 inst_type = "school"
             elif inst_type == "school" and not cal_id and not _has_substantive_ugeplan(attrs):
                 inst_type = "kindergarten"
-        picked_up_by = _clean_attr_str(attrs.get("exitWith"))
+        picked_up_short = format_picked_up_short(_clean_attr_str(attrs.get("exitWith")))
         statuses.append({
             "name": str(cfg.get(CONF_CHILD_NAME, "")).strip(),
             "institution_type": inst_type,
             "presence_state": _normalize_presence_state(state.state if state else None),
             "check_in": _clean_attr_str(attrs.get("checkInTime")), "check_out": _clean_attr_str(attrs.get("checkOutTime")),
             "expected_in": _clean_attr_str(attrs.get("entryTime")), "expected_out": _clean_attr_str(attrs.get("exitTime")),
-            "picked_up_by": picked_up_by, "picked_up_short": format_picked_up_short(picked_up_by),
+            "picked_up_short": picked_up_short,
             "location": _clean_attr_str(attrs.get("location")), "comment": _clean_attr_str(attrs.get("comment"), MAX_COMMENT_LENGTH),
         })
     return statuses
@@ -244,7 +244,7 @@ async def async_collect_reconcile_and_snapshot(
             )
         children_payload.append({
             "name": name, "institutionType": status["institution_type"],
-            "presenceState": status["presence_state"], "pickedUpBy": status["picked_up_by"],
+            "presenceState": status["presence_state"], "pickedUpBy": status["picked_up_short"],
             "weekPlans": week_plans, "timetableLessons": lessons,
             "enabledGearRules": enabled_gear_rules,
         })

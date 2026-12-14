@@ -24,12 +24,9 @@ from .const import (
     MAX_ACTION_ID_LENGTH, MAX_DRAFT_ITEMS, MAX_NOTE_TEXT_CHARS, MAX_NOTES_STORED,
     STORAGE_VERSION,
 )
+from .diagnostics import sanitize_last_error
 from .engine_client import AulaLocalEngineClient, EngineConnectionError, EngineHealth
 from .rich_data import extract_sleep_by_child, format_sleep_summary
-from .sensor_helpers import (
-    format_active_day_label, get_active_date_iso, is_weekend_rollover,
-    merge_children_status, resolve_lessons_for_date,
-)
 from .storage_helpers import (
     cap_id_map as _cap_id_map,
     merge_manual_actions as _merge_manual_actions,
@@ -247,13 +244,14 @@ class AulaSmartCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 health = await self.client.async_health()
                 self._last_health = health
             except EngineConnectionError as err:
+                safe_err = sanitize_last_error(err) or "engine_error"
                 if self._last_good is not None:
                     return {
                         **self._last_good,
                         "engine_degraded": True,
-                        "last_error": str(err),
+                        "last_error": safe_err,
                     }
-                raise UpdateFailed(str(err)) from err
+                raise UpdateFailed(safe_err) from err
             engine_only_data = {
                 "ok": True,
                 "engine_only": True,
@@ -329,7 +327,10 @@ class AulaSmartCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         )
         if (empty_ugeplan_glitch or not has_any_content) and self._last_good is not None and not self._force_next:
             if empty_ugeplan_glitch:
-                _LOGGER.warning("Aula weekPlans unexpectedly empty for %s; preserving last-good data", ", ".join(dropped_wp))
+                _LOGGER.warning(
+                    "Aula weekPlans unexpectedly empty for %d child(ren); preserving last-good data",
+                    len(dropped_wp),
+                )
             preserved_snap = self._last_snapshot if (any_unavailable and isinstance(self._last_snapshot, dict)) else snapshot
             return _with_live_snapshot(
                 {**self._last_good, "source_unavailable": any_unavailable}, preserved_snap, self._manual_actions
@@ -351,14 +352,15 @@ class AulaSmartCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             self._last_health = health
             result = await self.client.async_reconcile(payload)
         except EngineConnectionError as err:
+            safe_err = sanitize_last_error(err) or "engine_error"
             if self._last_good is not None:
-                _LOGGER.warning("aula-local-engine unreachable (%s); keeping last-good data", err)
+                _LOGGER.warning("aula-local-engine unreachable (%s); keeping last-good data", safe_err)
                 preserved_snap = self._last_snapshot if (any_unavailable and isinstance(self._last_snapshot, dict)) else snapshot
                 return _with_live_snapshot(
-                    {**self._last_good, "engine_degraded": True, "source_unavailable": any_unavailable, "last_error": str(err)},
+                    {**self._last_good, "engine_degraded": True, "source_unavailable": any_unavailable, "last_error": safe_err},
                     preserved_snap, self._manual_actions,
                 )
-            raise UpdateFailed(str(err)) from err
+            raise UpdateFailed(safe_err) from err
 
         base_enriched = {
             **result, "updated": dt_util.now().isoformat(), "engine_degraded": False,

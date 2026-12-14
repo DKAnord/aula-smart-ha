@@ -45,6 +45,7 @@ class AulaSchoolBagReadyBinarySensor(
     _attr_has_entity_name = True
     _attr_name = "Klar til skole"
     _attr_icon = "mdi:bag-checked"
+    _unrecorded_attributes = frozenset({"summary", "items", "child"})
 
     def __init__(self, coordinator: AulaSmartCoordinator, entry: ConfigEntry) -> None:
         super().__init__(coordinator)
@@ -131,6 +132,7 @@ class AulaChildSchoolBagReadyBinarySensor(
 
     _attr_has_entity_name = True
     _attr_icon = "mdi:bag-checked"
+    _unrecorded_attributes = frozenset({"summary", "items", "child"})
 
     def __init__(
         self, coordinator: AulaSmartCoordinator, entry: ConfigEntry, child_name: str

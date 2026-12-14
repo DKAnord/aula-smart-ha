@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * Zero-dependency Node 22 render & contract test suite for custom:aula-smart-card.
- * Verifies syntax, dist/ byte-identity, HA getConfigForm/getStubConfig,
+ * Verifies syntax, HA getConfigForm/getStubConfig,
  * adaptive 1–4 child layouts (standard, compact, wall_tablet), live hass fallback,
  * interactive progress celebration, and strict XSS escaping.
  */
@@ -21,7 +21,6 @@ const SRC_CARD = path.join(
   "frontend",
   "aula-smart-card.js",
 );
-const DIST_CARD = path.join(REPO_ROOT, "dist", "aula-smart-card.js");
 
 // Lightweight Shadow DOM stub supporting querySelectorAll + click dispatch
 class FakeShadowRoot {
@@ -128,18 +127,18 @@ function bodyOf(html) {
   return idx >= 0 ? html.slice(idx) : html;
 }
 
-// 1. Syntax & byte-identity checks
+// 1. Syntax & version checks
 execFileSync(process.execPath, ["--check", SRC_CARD], { stdio: "pipe" });
 const srcBuf = fs.readFileSync(SRC_CARD);
-const distBuf = fs.readFileSync(DIST_CARD);
-assert.equal(
-  Buffer.compare(srcBuf, distBuf),
-  0,
-  "dist/aula-smart-card.js must be byte-identical to custom_components/aula_smart/frontend/aula-smart-card.js",
-);
+const srcText = srcBuf.toString("utf8");
 assert.ok(
-  srcBuf.toString("utf8").includes('const CARD_VERSION = "0.6.4";'),
+  srcText.includes('const CARD_VERSION = "0.6.4";'),
   "CARD_VERSION must be bumped to 0.6.4",
+);
+const mpMatches = [...srcText.matchAll(/MobilePay Box ([0-9A-Z]{6})/g)].map((m) => m[1]);
+assert.ok(
+  mpMatches.length > 0 && mpMatches.every((code) => code === "1234AB"),
+  `Demo fixture must only use placeholder MobilePay Box 1234AB, found: ${mpMatches.join(", ")}`,
 );
 
 const { CardClass, customCards } = loadCardClass();
@@ -595,6 +594,51 @@ for (const layout of layouts) {
   assert.ok(tabBody.includes('aria-expanded="true"'), "wall_tablet schedule toggle must have aria-expanded=true");
   assert.ok(tabBody.includes('class="schedule-body"'), "wall_tablet schedule must render expanded timetable rows by default");
   assert.ok(tabBody.includes('class="sch-row hl-gear"'), "wall_tablet schedule missing Idræt highlight");
+
+  // 3h2. Bevægelse != Idræt: "Bevægelse" must NOT be highlighted with hl-gear
+  const bevCard = new CardClass();
+  bevCard.setConfig({ layout: "wall_tablet", demo_children: 0 });
+  bevCard.hass = {
+    states: {
+      "sensor.aula_smart_local_husk": {
+        state: "0",
+        attributes: {
+          today: "2026-12-10",
+          tomorrow: "2026-12-11",
+          active_day: "2026-12-10",
+          active_day_label: "I dag",
+          items: [],
+          today_items: [],
+          tomorrow_items: [],
+          active_day_items: [],
+          children_status: [{ name: "Freja", institution_type: "school", presence_state: "Til stede" }],
+          today_lessons: {
+            Freja: [
+              { subject: "Bevægelse", start: "08:00", end: "08:45", note: "" },
+              { subject: "Idræt", start: "09:00", end: "09:45", note: "" },
+            ],
+          },
+          active_lessons: {
+            Freja: [
+              { subject: "Bevægelse", start: "08:00", end: "08:45", note: "" },
+              { subject: "Idræt", start: "09:00", end: "09:45", note: "" },
+            ],
+          },
+        },
+      },
+    },
+    callService: async () => {},
+    callWS: async () => ({}),
+  };
+  const bevBody = bodyOf(bevCard.shadowRoot.innerHTML);
+  assert.ok(
+    bevBody.includes("Bevægelse") && !/class="sch-row hl-gear"[^>]*>[\s\S]*?Bevægelse/.test(bevBody),
+    "Bevægelse must NOT be highlighted with hl-gear (bevægelse != idræt)",
+  );
+  assert.ok(
+    /class="sch-row hl-gear"[\s\S]*?Idræt/.test(bevBody),
+    "Idræt must still be highlighted with hl-gear",
+  );
 
   // 3i. Parent-task spotlight does NOT duplicate "inden" when title already contains "inden d. 11/12"
   const spotStart = stdBody.indexOf('class="task-spotlight"');

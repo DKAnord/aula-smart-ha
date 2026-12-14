@@ -25,7 +25,6 @@ CONF_CHILD_INSTITUTION_TYPE = "institution_type"
 CONF_EVENING_FLIP_HOUR = "evening_flip_hour"
 CONF_SCAN_INTERVAL = "scan_interval_minutes"
 CONF_ENABLE_POSTS = "enable_posts_messages"
-CONF_ENABLE_ATTACHMENTS = "enable_attachments"
 CONF_USE_ONNX_GATE = "use_onnx_gate"
 CONF_ENABLED_GEAR_RULES = "enabled_gear_rules"
 
@@ -38,12 +37,6 @@ ALL_GEAR_RULES = {
     "svoemning": "Svømning / badetøj",
     "udeskole": "Udeskole / udetøj",
     "bibliotek": "Bibliotek / bøger",
-}
-
-INSTITUTION_TYPES = {
-    "school": "Skole",
-    "kindergarten": "Børnehave",
-    "nursery": "Vuggestue",
 }
 
 CARD_URL_PATH = f"/{DOMAIN}/aula-smart-card.js"

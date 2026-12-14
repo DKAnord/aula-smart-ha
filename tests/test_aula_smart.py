@@ -1011,7 +1011,8 @@ class TestCollectorAndEntities(unittest.TestCase):
             self.assertIsNone(emil_st["check_out"])
             self.assertEqual(emil_st["expected_in"], "08:00")
             self.assertEqual(emil_st["expected_out"], "15:30")
-            self.assertEqual(emil_st["picked_up_by"], "Far")
+            self.assertNotIn("picked_up_by", emil_st)
+            self.assertEqual(emil_st["picked_up_short"], "Far")
             self.assertEqual(emil_st["location"], "SFO Nord")
             self.assertLessEqual(len(emil_st["comment"]), 80)
 
@@ -1199,9 +1200,10 @@ class TestCollectorAndEntities(unittest.TestCase):
         self.assertEqual(coord.force_calls, 1)
 
     def test_weekend_rollover_active_day_labels_and_lessons(self) -> None:
-        get_active = self.coordinator_mod.get_active_date_iso
-        fmt_label = self.coordinator_mod.format_active_day_label
-        is_rollover = self.coordinator_mod.is_weekend_rollover
+        sh_mod = _load_submodule("sensor_helpers")
+        get_active = sh_mod.get_active_date_iso
+        fmt_label = sh_mod.format_active_day_label
+        is_rollover = sh_mod.is_weekend_rollover
 
         # Regular Thursday evening -> Friday ("I morgen"), no weekend rollover
         self.assertEqual(get_active("2026-12-10", True), "2026-12-11")
@@ -1353,7 +1355,7 @@ class TestCollectorAndEntities(unittest.TestCase):
             self.assertEqual(snap["tomorrow_lessons"]["Emil"], [])
             self.assertEqual(snap["next_school_day_lessons"]["Emil"][0]["subject"], "Svømning")
             self.assertEqual(snap["lessons_by_date"]["2026-12-14"]["Emil"][0]["subject"], "Svømning")
-            self.assertEqual(snap["children_status"][0]["picked_up_by"], "Anders Jensen (Far)")
+            self.assertNotIn("picked_up_by", snap["children_status"][0])
             self.assertEqual(snap["children_status"][0]["picked_up_short"], "Far")
         finally:
             dt_mod.now = orig_now
@@ -4288,6 +4290,233 @@ class TestDaycareMultiChildAndFeedbackFlow(unittest.TestCase):
             parsed = json.loads(tf.read_text("utf-8"))
             self.assertNotIn("no_children_selected", parsed["config"]["error"])
             self.assertIn("ai_task", parsed["config"]["step"]["reconfigure"]["data_description"]["selected_sensors"])
+
+    def test_p0_privacy_hygiene_and_backend_hardening(self) -> None:
+        """Verify P0 fixes: log redaction, sanitized errors, unrecorded attrs, picked_up_by, ai_task JSON/weekplan, WS base64."""
+        import base64
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock, patch
+        from homeassistant.components import ai_task as ha_ai_task, conversation as ha_conv
+        from homeassistant.config_entries import ConfigEntry
+        from homeassistant.exceptions import HomeAssistantError
+        from homeassistant.helpers.update_coordinator import UpdateFailed
+
+        ai_mod = _load_submodule("ai_task")
+        bs_mod = _load_submodule("binary_sensor")
+        const_mod = _load_submodule("const")
+        coord_mod = _load_submodule("coordinator")
+        engine_mod = _load_submodule("engine_client")
+        init_mod = _load_submodule("__init__")
+        sensor_mod = _load_submodule("sensor")
+        sh_mod = _load_submodule("sensor_helpers")
+        ws_mod = _load_submodule("websocket_api")
+
+        # 1) Dead constants removed from const.py
+        self.assertFalse(hasattr(const_mod, "CONF_ENABLE_ATTACHMENTS"))
+        self.assertFalse(hasattr(const_mod, "INSTITUTION_TYPES"))
+
+        # 2) _unrecorded_attributes expanded on sensors & added on binary_sensors
+        sensor_unrec = sensor_mod._BaseAulaSensor._unrecorded_attributes
+        for key in (
+            "active_summary", "summary", "next_task", "lessons_summary",
+            "child", "presence_state", "location", "check_in", "check_out",
+            "picked_up_short", "sleep_today", "engine_url",
+        ):
+            self.assertIn(key, sensor_unrec)
+        for bs_cls in (
+            bs_mod.AulaSchoolBagReadyBinarySensor,
+            bs_mod.AulaChildSchoolBagReadyBinarySensor,
+        ):
+            bs_unrec = getattr(bs_cls, "_unrecorded_attributes", frozenset())
+            self.assertIn("summary", bs_unrec)
+            self.assertIn("child", bs_unrec)
+
+        # 3) merge_children_status strips raw picked_up_by while preserving picked_up_short
+        merged = sh_mod.merge_children_status(
+            [{"name": "Emil", "picked_up_by": "Anders Jensen (Far)", "presence_state": "Hentet"}],
+            [{"name": "Emil", "showTomorrow": True, "flipReason": "checked_out"}],
+        )
+        self.assertNotIn("picked_up_by", merged[0])
+        self.assertEqual(merged[0]["picked_up_short"], "Far")
+
+        # 4) coordinator.py logs count (not child name) on empty_ugeplan_glitch & sanitizes EngineConnectionError
+        secret_child = "HemmeligtBarnNavn"
+        secret_url = "http://secret-internal-engine:8787/v1/reconcile"
+
+        class _FailingClient:
+            base_url = "http://secret-internal-engine:8787"
+
+            async def async_health(self):
+                raise engine_mod.EngineConnectionError(f"Failed calling {secret_url}: connection refused")
+
+            async def async_reconcile(self, _payload):
+                raise AssertionError("should not reach reconcile")
+
+            async def async_parse_text(self, _payload):
+                raise engine_mod.EngineConnectionError(f"Failed calling {secret_url}: connection refused")
+
+        class _FakeState:
+            def __init__(self, state: str, attrs: dict):
+                self.state = state
+                self.attributes = attrs
+
+        hass = SimpleNamespace(
+            data={},
+            states=SimpleNamespace(
+                get=lambda eid: _FakeState("Til stede", {"ugeplan": ""}) if eid == "sensor.aula_child" else None,
+                async_all=lambda _d=None: [],
+            ),
+            services=SimpleNamespace(has_service=lambda _d, _s: False),
+        )
+        entry = ConfigEntry(
+            entry_id="e_p0",
+            data={
+                const_mod.CONF_ENGINE_URL: "http://secret-internal-engine:8787",
+                const_mod.CONF_CHILDREN: [
+                    {"name": secret_child, "sensor_entity_id": "sensor.aula_child", "institution_type": "school"}
+                ],
+            },
+        )
+        coord = coord_mod.AulaSmartCoordinator(hass, entry, _FailingClient())
+        coord._last_good = {"ok": True, "today": "2026-12-14", "actions": [{"id": "a1"}], "husk": [{"id": "a1"}]}
+        coord._had_week_plans = {secret_child.lower(): True}
+        with self.assertLogs(coord_mod._LOGGER, level="WARNING") as cm:
+            asyncio.run(coord._async_update_data())
+        joined_logs = "\n".join(cm.output)
+        self.assertNotIn(secret_child, joined_logs)
+        self.assertNotIn(secret_child.lower(), joined_logs)
+        self.assertIn("1 child(ren)", joined_logs)
+
+        # Force refresh -> engine error must sanitize last_error and warning log
+        coord._force_next = True
+        with self.assertLogs(coord_mod._LOGGER, level="WARNING") as cm_err:
+            res_deg = asyncio.run(coord._async_update_data())
+        self.assertEqual(res_deg["last_error"], "connection_error")
+        self.assertNotIn("secret-internal-engine", "\n".join(cm_err.output))
+
+        # Without _last_good -> UpdateFailed must also be sanitized
+        coord._last_good = None
+        coord._force_next = True
+        with self.assertRaises(UpdateFailed) as uf_ctx:
+            asyncio.run(coord._async_update_data())
+        self.assertEqual(str(uf_ctx.exception), "connection_error")
+        self.assertNotIn("secret-internal-engine", str(uf_ctx.exception))
+
+        # 5) ai_task.py: arbitrary *_json does NOT receive events; generic "ugeplan" mention does NOT trigger weekplan
+        class _FakeReq:
+            def __init__(self, key):
+                self.schema = key
+
+        _FakeReq.__name__ = "Required"
+        json_struct = SimpleNamespace(
+            schema={
+                _FakeReq("events_json"): str,
+                _FakeReq("husk_json"): str,
+                _FakeReq("custom_meta_json"): str,
+            }
+        )
+        shaped = ai_mod.shape_structured_response(
+            json_struct,
+            actions=[{"id": "x1", "title": "Skovtur", "date": "2026-12-15", "type": "tur"}],
+            husk=[{"id": "x1", "title": "Skovtur", "date": "2026-12-15", "type": "tur"}],
+            parent_tasks=[],
+            today_iso="2026-12-14",
+        )
+        self.assertEqual(len(json.loads(shaped["events_json"])), 1)
+        self.assertEqual(len(json.loads(shaped["husk_json"])), 1)
+        self.assertEqual(shaped["custom_meta_json"], "")
+
+        reconcile_called = False
+        parse_text_calls: list[dict] = []
+
+        class _RouteClient:
+            async def async_reconcile(self, _p):
+                nonlocal reconcile_called
+                reconcile_called = True
+                return {"ok": True, "actions": [], "husk": [], "parentTasks": []}
+
+            async def async_parse_text(self, payload):
+                parse_text_calls.append(payload)
+                return {"ok": True, "actions": [], "husk": [], "parentTasks": []}
+
+        ai_coord = SimpleNamespace(client=_RouteClient(), _opt=lambda _k, d=None: d)
+        ai_ent = ai_mod.AulaLocalAITaskEntity(ai_coord, entry)
+        asyncio.run(
+            ai_ent._async_generate_data(
+                ha_ai_task.GenDataTask(
+                    instructions=(
+                        "Du analyserer beskeder, opslag og ugeplaner fra Aula.\n"
+                        "Emne: <<<AULA Skovtur AULA>>>\n"
+                        "Tekst: <<<AULA Husk gummistøvler i morgen AULA>>>"
+                    )
+                ),
+                ha_conv.ChatLog(conversation_id="c-no-weekplan"),
+            )
+        )
+        self.assertFalse(reconcile_called)
+        self.assertEqual(len(parse_text_calls), 1)
+        self.assertEqual(parse_text_calls[0]["source"], "post")
+
+        # ai_task EngineConnectionError must be sanitized
+        ai_fail_coord = SimpleNamespace(client=_FailingClient(), _opt=lambda _k, d=None: d)
+        ai_fail_ent = ai_mod.AulaLocalAITaskEntity(ai_fail_coord, entry)
+        with self.assertRaises(HomeAssistantError) as ai_err_ctx:
+            asyncio.run(
+                ai_fail_ent._async_generate_data(
+                    ha_ai_task.GenDataTask(instructions='"""Husk madpakke"""'),
+                    ha_conv.ChatLog(conversation_id="c-err"),
+                )
+            )
+        self.assertNotIn("secret-internal-engine", str(ai_err_ctx.exception))
+        self.assertIn("connection_error", str(ai_err_ctx.exception))
+
+        # 6) ws_parse_upload passes content_base64 directly (no re-encode) and redacts warning log
+        doc_kwargs: list[dict] = []
+
+        class _WSClient:
+            async def async_parse_document(self, **kwargs):
+                doc_kwargs.append(kwargs)
+                raise engine_mod.EngineConnectionError(f"Failed calling {secret_url}: timeout")
+
+        ws_hass = SimpleNamespace(
+            states=SimpleNamespace(get=lambda _e: None, async_all=lambda _d=None: []),
+            data={},
+            async_add_executor_job=lambda fn, *args: asyncio.sleep(0, result=fn(*args)),
+        )
+        class _WSConn:
+            def __init__(self):
+                self.results = {}
+                self.errors = {}
+
+            def send_result(self, mid, payload=None):
+                self.results[mid] = payload
+
+            def send_error(self, mid, code, message):
+                self.errors[mid] = (code, message)
+
+        ws_coord = coord_mod.AulaSmartCoordinator(ws_hass, entry, _WSClient())
+        ws_hass.data[const_mod.DOMAIN] = {entry.entry_id: ws_coord}
+        ws_conn = _WSConn()
+        raw_b64 = base64.b64encode(b"pdf-sample").decode("ascii")
+        with self.assertLogs(ws_mod._LOGGER, level="WARNING") as ws_logs:
+            asyncio.run(
+                ws_mod.ws_parse_upload(
+                    ws_hass,
+                    ws_conn,
+                    {
+                        "id": 901,
+                        "type": "aula_smart/parse_upload",
+                        "filename": "seddel.pdf",
+                        "mime_type": "application/pdf",
+                        "content_base64": raw_b64,
+                    },
+                )
+            )
+        self.assertEqual(len(doc_kwargs), 1)
+        self.assertEqual(doc_kwargs[0].get("content_base64"), raw_b64)
+        self.assertNotIn("content_bytes", doc_kwargs[0])
+        self.assertNotIn("secret-internal-engine", "\n".join(ws_logs.output))
+        self.assertIn("timeout", ws_conn.errors[901][1])
 
 
 if __name__ == "__main__":

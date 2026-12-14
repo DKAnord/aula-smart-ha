@@ -83,6 +83,18 @@ class _BaseAulaSensor(CoordinatorEntity[AulaSmartCoordinator], SensorEntity):
             "today_lessons",
             "tomorrow_lessons",
             "active_lessons",
+            "active_summary",
+            "summary",
+            "next_task",
+            "lessons_summary",
+            "child",
+            "presence_state",
+            "location",
+            "check_in",
+            "check_out",
+            "picked_up_short",
+            "sleep_today",
+            "engine_url",
         }
     )
 

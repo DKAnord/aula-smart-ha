@@ -88,7 +88,8 @@ class AulaLocalEngineClient:
         *,
         filename: str,
         mime_type: str,
-        content_bytes: bytes,
+        content_bytes: bytes | None = None,
+        content_base64: str | None = None,
         today: str,
         child: str | None = None,
         published_date_iso: str | None = None,
@@ -96,10 +97,16 @@ class AulaLocalEngineClient:
         use_onnx_gate: bool | None = None,
     ) -> dict[str, Any]:
         """Parse a PDF or image locally via POST /v1/parse/document."""
+        if content_base64 is not None:
+            encoded = content_base64
+        elif content_bytes is not None:
+            encoded = base64.b64encode(content_bytes).decode("ascii")
+        else:
+            raise ValueError("Either content_bytes or content_base64 must be provided")
         body: dict[str, Any] = {
             "filename": filename,
             "mimeType": mime_type,
-            "contentBase64": base64.b64encode(content_bytes).decode("ascii"),
+            "contentBase64": encoded,
             "today": today,
         }
         if child:

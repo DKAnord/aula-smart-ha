@@ -41,9 +41,11 @@ def _strip_data_url_prefix(raw_b64: str) -> str:
     return text.split(",", 1)[1].strip() if text.startswith("data:") and "," in text[:120] else text
 
 
-def _decode_base64(raw_b64: str) -> bytes:
-    """Decode validated base64 payload on an executor thread."""
-    return base64.b64decode(raw_b64, validate=True)
+def _validate_base64_nonempty(raw_b64: str) -> str:
+    """Validate base64 payload on an executor thread and return cleaned base64."""
+    cleaned = "".join(raw_b64.split())
+    decoded = base64.b64decode(cleaned, validate=True)
+    return cleaned if decoded else ""
 
 
 def _draft_action_view(action: dict[str, Any]) -> dict[str, Any]:
@@ -113,25 +115,25 @@ async def ws_parse_upload(
         connection.send_error(msg["id"], "payload_too_large", "Uploaded file exceeds the 10 MB limit.")
         return
     try:
-        content_bytes = await hass.async_add_executor_job(_decode_base64, raw_b64)
+        validated_b64 = await hass.async_add_executor_job(_validate_base64_nonempty, raw_b64)
     except (binascii.Error, ValueError):
         connection.send_error(msg["id"], "invalid_base64", "Invalid base64 upload content.")
         return
-    if not content_bytes:
+    if not validated_b64:
         connection.send_error(msg["id"], "empty_file", "Uploaded file is empty.")
         return
     try:
         result = await coordinator.client.async_parse_document(
             filename=(str(msg["filename"]).strip() or "upload")[:120],
             mime_type=(str(msg["mime_type"]).strip() or "application/octet-stream")[:100],
-            content_bytes=content_bytes,
+            content_base64=validated_b64,
             today=dt_util.now().date().isoformat(),
             child=_clean_attr_str(msg.get("child"), 80),
             subject_hint=_clean_attr_str(msg.get("title"), 140),
         )
     except EngineConnectionError as err:
-        _LOGGER.warning("Local engine error during upload parse: %s", err)
         reason = sanitize_last_error(err) or "engine_error"
+        _LOGGER.warning("Local engine error during upload parse: %s", reason)
         connection.send_error(
             msg["id"], "engine_error", f"Aula Local Engine unavailable ({reason})."
         )

@@ -18,7 +18,7 @@
 *Selve sprogmotoren ([`taskero-dk/skole-parser`](https://github.com/taskero-dk/skole-parser), MIT) er allerede pakket ind i Add-on'en - du skal aldrig installere den selv.*
 
 ### To måder at bruge integrationen på
-1. **Kun lokal `ai_task`-motor (0 ekstra Aula-sensorer):** Lad børnefeltet stå tomt i opsætningen. Så får du kun `ai_task.aula_smart_local_lokal_skole_parser` + `motorstatus`, som kan vælges direkte i Home Assistants `ai_task.generate_data` - både i egne automationer/scripts og som 100 % lokal AI-erstatning i andre Aula-integrationer (fx PHome Aula). Ingen cloud-AI, ingen Ollama/GPU (~105 MB RSS / ~23 MB V8-heap før OCR/ONNX) og `0` ekstra kald mod Aula.
+1. **Kun lokal `ai_task`-motor (0 ekstra Aula-sensorer):** Lad børnefeltet stå tomt i opsætningen. Så får du kun `ai_task.aula_smart_local_lokal_skole_parser` + `motorstatus`, som kan vælges direkte i Home Assistants `ai_task.generate_data` - både i egne automationer/scripts og som lokal AI-erstatning i andre Aula-integrationer (fx [PHome Aula](https://github.com/Vuzeoc/phome-aula), en separat uofficiel HA-integration der læser Aula-beskeder via `ai_task`). Ingen cloud-AI, ingen Ollama/GPU (~105 MB RSS / ~23 MB V8-heap før OCR/ONNX) og `0` ekstra kald mod Aula.
 2. **Fuld lokal Aula-pakke (valgfrit):** Vælg dine [`scaarup/aula`](https://github.com/scaarup/aula)-børnesensorer for også at få huskelister, forældreopgaver, ugeplanlæser med Tap-to-Source, renset man–fre-skema, fødselsdage, skole-hjem-samtaler, lur-tidslinje til dagtilbud, lokal PDF-/seddel-scanner, native `todo.*` / `calendar.*`-entiteter, 6 støjfri Blueprints og det medfølgende dashboard-kort (`custom:aula-smart-card`).
 
 ---
@@ -62,7 +62,7 @@ Klik **Tilføj**, installer **Aula Local Engine (skole-parser)** og klik **Start
 
 ### Trin 3 - Brug den lokale motor (eller tilføj kortet)
 
-- **Bruger du motoren sammen med en anden integration (fx PHome Aula) eller i egne automationer:** Vælg **`Aula Smart (Local) Lokal skole-parser`** (`ai_task.aula_smart_local_lokal_skole_parser`) som din AI Task-entitet. Da al analyse sker 100 % lokalt på dit eget netværk, behøver du hverken API-nøgle eller anonymisering.
+- **Bruger du motoren sammen med en anden integration (fx [PHome Aula](https://github.com/Vuzeoc/phome-aula)) eller i egne automationer:** Vælg **`Aula Smart (Local) Lokal skole-parser`** (`ai_task.aula_smart_local_lokal_skole_parser`) som din AI Task-entitet. Da al analyse sker lokalt på dit eget netværk, behøver du hverken API-nøgle eller anonymisering.
 - **Bruger du den fulde pakke med dashboard-kortet:** Genindlæs browser/app -> **Rediger dashboard -> + Tilføj kort -> Aula Smart (Local)** (`custom:aula-smart-card`). Alt tilpasses visuelt uden YAML. *(Vil du hellere bygge selv med indbyggede HA-kort, så se tabellen nedenfor eller [`dashboards/diy_native_entities.yaml`](dashboards/diy_native_entities.yaml).)*
 
 > **Hvorfor 2 repositories (Add-on + HACS)?** Home Assistant tillader kun ren Python i HACS-integrationer, mens den danske `skole-parser` og lokal PDF-/OCR-behandling kører i Node.js/TypeScript. Derfor lever motoren som en letvægts Add-on/Docker-container ([`DKAnord/aula-local-engine`](https://github.com/DKAnord/aula-local-engine)), og HA-broen i HACS ([`DKAnord/aula-smart-ha`](https://github.com/DKAnord/aula-smart-ha)) udstiller den som en indbygget `ai_task`-entitet og valgfri entiteter/kort - samme model som Frigate, Whisper og Music Assistant.
@@ -96,20 +96,20 @@ Du behøver **ikke** bruge det medfølgende custom card. Integrationen opretter 
 
 ## Dashboard-kortet `custom:aula-smart-card` (v0.6.4)
 
-Kortet registreres automatisk ved opstart på integrationens egen statiske sti (`/aula_smart/aula-smart-card.js`, rører ikke `/config/www/`), understøtter HA Sections auto-højde (ingen overlappende kort) og har en komplet **Visual Card Editor** i Home Assistant UI - 100 % pick-and-choose uden én linje YAML.
+Kortet registreres automatisk ved opstart på integrationens egen statiske sti (`/aula_smart/aula-smart-card.js`, rører ikke `/config/www/`), understøtter HA Sections auto-højde og kan tilpasses direkte via **Visual Card Editor** i Home Assistant UI uden YAML.
 
 ### Funktioner i kortet
 
-- **Papir & Ler-design, døgnrytme-header og automatisk weekend-til-mandag-skift:** Varmt, roligt "Papir & Ler"-udtryk med døgnrytme-tone og automatisk weekend-skift fra fredag aften (*I dag* → *I morgen* → *Mandag 14/12*), så skoletasken, højdepunkter på skolen og mandagens skema vises klar hele weekenden.
-- **Live børnestatus, skoletaske-fremskridt og spotlights:** Adaptivt grid til 1–4+ børn med `7 → SFO`, korte afhenternavne (`Far`/`Mor`), live skoletaske-bar (`3/5 pakket` → `✓ Klar til i morgen!`), **Forældre-spotlight** (nærmeste frist) samt **Samtale-spotlight** (`🤝`), når en booket skole-hjem-samtale ligger inden for 14 dage.
-- **Daggrupperet tidslinje, 3-vejs afkrydsning samt Skjul & Fortryd:** Aktive punkter ligger øverst på skærmen på mobil med 3-vejs status (`pakket` / `udfoert` / `Set ✓`), 1-klik **MobilePay Box**-kopiering og SMS-svarlink. Uønsket støj kan skjules fra `ⓘ`-panelet (`Skjul punkt`) med 6 sek. **`Punkt skjult · Fortryd`**-toast og **`Skjulte punkter (N)`** med 1-klik `Gendan` (synkroniseret på tværs af sensorer, `todo.*`, `calendar.*` og `binary_sensor.*`).
-- **Fuld `Ugeplan`-læser (*Denne uge / Næste uge*) + Tap-to-Source:** Læs rensede ugebreve pr. barn direkte i kortet - og tryk **`Åbn i ugeplan →`** i ethvert punkts `ⓘ`-kildecitat for at hoppe direkte til det markerede afsnit i ugeplanen.
-- **Renset skema (`Dag | Uge (man–fre)`):** Automatisk UTC→lokal dansk tid, fjernelse af lærernavne og `PÆD`/`Støt`/`TIMA`-støj samt sammenlægning af dobbeltlektioner. Skift frit mellem dagens/næste skoledags skema og fuld **man–fre-ugeoversigt** med varm fremhævning af `Idræt`, `Svømning`, `Bibliotek` og `Udeskole`.
-- **Fødselsdage (`🎂`), skole-hjem-samtaler (`🤝`) og lur-tidslinje til dagtilbud (`💤`):**
-  - Finder automatisk `calendar.fodselsdage_*` (næste 35 dage med `I dag` / `I morgen` / `Om X dage`-mærkater) og `calendar.samtaler_*` (næste 60 dage) fra Aula-integrationen - helt uden opsætning.
-  - Viser dagens lur fra `sleepIntervals` direkte som en diskret `💤 12:15–13:45 (1t 30m)`-chip på dagtilbudsbørn (strengt datovalideret mod i dag, så gårsdagens lur aldrig vises ved en fejl).
-- **📷 Indbygget Scan / Upload af fysisk skoleseddel og PDF:** Tag et billede fra mobilen eller upload en PDF direkte fra kortets header. Lokalt PDF-tekstlag / dansk Tesseract OCR + `skole-parser` udtrækker redigerbare udkast (titel, dato, type, barn), som du bekræfter i 2 trin før **`Gem til overblik`** - 100 % lokalt.
-- **🔍 Lokal hurtigsøgning (0 ms):** Søg øjeblikkeligt på tværs af pakkeliste, forældreopgaver, opslag, ugeplaner, skema, fødselsdage og samtaler direkte i kortet.
+- **Papir & Ler-design, døgnrytme-header og automatisk weekend-til-mandag-skift:** Roligt design med automatisk weekend-skift fra fredag aften (*I dag* → *I morgen* → *Mandag 14/12*), så skoletasken og mandagens skema vises klar i weekenden.
+- **Live børnestatus, skoletaske-fremskridt og spotlights:** Adaptivt grid til 1–4+ børn med `7 → SFO`, korte afhenternavne (`Far`/`Mor`), skoletaske-bar (`3/5 pakket` → `✓ Klar til i morgen!`), **Forældre-spotlight** (nærmeste frist) samt **Samtale-spotlight**, når en booket skole-hjem-samtale ligger inden for 14 dage.
+- **Daggrupperet tidslinje, 3-vejs afkrydsning samt Skjul & Fortryd:** Aktive punkter ligger øverst på mobil med 3-vejs status (`pakket` / `udfoert` / `Set ✓`), 1-klik **MobilePay Box**-kopiering og SMS-svarlink. Uønsket støj kan skjules fra `ⓘ`-panelet (`Skjul punkt`) med 6 sek. **`Punkt skjult · Fortryd`**-toast og **`Skjulte punkter (N)`** med `Gendan` (synkroniseret på tværs af sensorer, `todo.*`, `calendar.*` og `binary_sensor.*`).
+- **Fuld `Ugeplan`-læser (*Denne uge / Næste uge*) + Tap-to-Source:** Læs rensede ugebreve pr. barn i kortet - og tryk **`Åbn i ugeplan →`** i et punkts `ⓘ`-kildecitat for at hoppe til det markerede afsnit i ugeplanen.
+- **Renset skema (`Dag | Uge (man–fre)`):** Automatisk UTC→lokal dansk tid, fjernelse af lærernavne og `PÆD`/`Støt`/`TIMA`-støj samt sammenlægning af dobbeltlektioner. Skift mellem dagens/næste skoledags skema og fuld **man–fre-ugeoversigt** med fremhævning af `Idræt`, `Svømning`, `Bibliotek` og `Udeskole`.
+- **Fødselsdage, skole-hjem-samtaler og lur-tidslinje til dagtilbud:**
+  - Finder automatisk `calendar.fodselsdage_*` (næste 35 dage med `I dag` / `I morgen` / `Om X dage`-mærkater) og `calendar.samtaler_*` (næste 60 dage) fra Aula-integrationen.
+  - Viser dagens lur fra `sleepIntervals` som en diskret `12:15–13:45 (1t 30m)`-chip på dagtilbudsbørn (datovalideret mod i dag, så gårsdagens lur ikke vises).
+- **Scan / Upload af fysisk skoleseddel og PDF:** Tag et billede fra mobilen eller upload en PDF fra kortets header. Lokalt PDF-tekstlag / dansk Tesseract OCR + `skole-parser` udtrækker redigerbare udkast (titel, dato, type, barn), som du bekræfter i 2 trin før **`Gem til overblik`** - helt lokalt.
+- **Lokal søgning i kortet:** Filtrerer direkte i browseren på tværs af pakkeliste, forældreopgaver, opslag, ugeplaner, skema, fødselsdage og samtaler uden ekstra backend-kald.
 
 ### Pick-and-Choose i Visual Card Editor
 

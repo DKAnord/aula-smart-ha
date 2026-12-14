@@ -290,7 +290,7 @@ async def async_build_week_schedules(
 
 async def async_collect_rich_data(hass: HomeAssistant, coordinator: Any) -> dict[str, Any]:
     """Assemble full rich WebSocket payload without touching HA Recorder state."""
-    from .coordinator import format_active_day_label, get_active_date_iso
+    from .sensor_helpers import format_active_day_label, get_active_date_iso
 
     now_local = dt_util.now()
     data = coordinator.data or {}

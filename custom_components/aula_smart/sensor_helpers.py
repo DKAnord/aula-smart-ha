@@ -71,8 +71,9 @@ def merge_children_status(
         key = str(status.get("name") or "").lower()
         seen.add(key)
         view = engine_by_name.get(key, {})
+        base_status = {k: v for k, v in status.items() if k != "picked_up_by"}
         merged.append({
-            **status,
+            **base_status,
             "picked_up_short": view.get("pickedUpShort") or status.get("picked_up_short") or format_picked_up_short(status.get("picked_up_by")),
             "sleep_today": status.get("sleep_today"),
             "show_tomorrow": bool(view.get("showTomorrow", status.get("show_tomorrow", False))),
@@ -85,7 +86,7 @@ def merge_children_status(
             merged.append({
                 "name": str(view.get("name") or ""), "institution_type": "school", "presence_state": None,
                 "check_in": None, "check_out": None, "expected_in": None, "expected_out": None,
-                "picked_up_by": None, "picked_up_short": view.get("pickedUpShort"), "location": None,
+                "picked_up_short": view.get("pickedUpShort"), "location": None,
                 "comment": None, "sleep_today": None, "show_tomorrow": bool(view.get("showTomorrow", False)),
                 "flip_reason": str(view.get("flipReason") or "today"), "active_day": view.get("activeDay"),
                 "active_day_label": view.get("activeDayLabel"),

@@ -32,6 +32,7 @@ from .const import (
     VERSION,
 )
 from .coordinator import AulaSmartCoordinator
+from .diagnostics import sanitize_last_error
 from .engine_client import AulaLocalEngineClient, EngineConnectionError
 from .websocket_api import async_register_websocket_commands
 
@@ -220,7 +221,10 @@ def _register_services(hass: HomeAssistant) -> None:
                 }
             )
         except EngineConnectionError as err:
-            raise HomeAssistantError(str(err)) from err
+            reason = sanitize_last_error(err) or "engine_error"
+            raise HomeAssistantError(
+                f"Aula Local Engine unavailable ({reason})."
+            ) from err
 
         if save_as_note:
             note_id = call.data.get("note_id") or hashlib.sha256(
@@ -257,7 +261,10 @@ def _register_services(hass: HomeAssistant) -> None:
                 subject_hint=str(title) if title else None,
             )
         except EngineConnectionError as err:
-            raise HomeAssistantError(str(err)) from err
+            reason = sanitize_last_error(err) or "engine_error"
+            raise HomeAssistantError(
+                f"Aula Local Engine unavailable ({reason})."
+            ) from err
 
         if save_as_note and result.get("actions"):
             note_id = str(

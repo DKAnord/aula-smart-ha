@@ -33,6 +33,7 @@ from .const import (
     MAX_MEDIA_FILE_BYTES,
 )
 from .coordinator import AulaSmartCoordinator
+from .diagnostics import sanitize_last_error
 from .engine_client import EngineConnectionError
 from .sensor_helpers import device_info
 
@@ -61,6 +62,13 @@ _FLAT_TIMESLOT_BREAK_RE = re.compile(
 )
 _TIME_RANGE_RE = re.compile(r"\b(\d{1,2}[:.]\d{2})\s*[-–]\s*(\d{1,2}[:.]\d{2})\b")
 _SINGLE_TIME_RE = re.compile(r"\b(\d{1,2}[:.]\d{2})\b")
+_WEEKPLAN_LABEL_RE = re.compile(r"(?im)(?:^|\n)\s*(?:ugeplan|weekly\s+plan)\s*:")
+_WEEKPLAN_OVERVIEW_RE = re.compile(r"\b(?:ugeoverblik|weekly\s+overview)\b", re.I)
+_WEEKPLAN_SUBJECT_RE = re.compile(r"\b(?:ugeplan|weekly\s+plan)\b", re.I)
+_WEEKPLAN_BODY_RE = re.compile(
+    r"(?:\buge\s+\d{1,2}\b|\bgenerelt\s+om\s+ugen\b|\bmandag\b.*\b(?:tirsdag|onsdag|torsdag|fredag)\b)",
+    re.I | re.S,
+)
 
 _PACKING_TYPES = frozenset({"pak", "madpakke", "tøj", "udstyr", "bibliotek", "tur"})
 
@@ -423,8 +431,14 @@ def shape_structured_response(
             out[name] = summary_text
         elif low in ("handling", "action", "medbring", "pak", "huskeliste", "packing"):
             out[name] = handling_text
-        elif low.endswith("_json"):
+        elif low in ("events_json", "kalender_json", "aftaler_json"):
             out[name] = json.dumps(events, ensure_ascii=False)
+        elif low == "husk_json":
+            out[name] = json.dumps(husk, ensure_ascii=False)
+        elif low in ("actions_json", "items_json"):
+            out[name] = json.dumps(actions, ensure_ascii=False)
+        elif low in ("parent_tasks_json", "foraeldreopgaver_json"):
+            out[name] = json.dumps(parent_tasks, ensure_ascii=False)
         elif low in ("events", "aftaler"):
             out[name] = events if ftype != "string" else json.dumps(events, ensure_ascii=False)
         elif low in ("actions", "items"):
@@ -512,7 +526,10 @@ class AulaLocalAITaskEntity(
         parent_tasks: list[dict[str, Any]] = []
 
         is_weekplan = bool(
-            re.search(r"\b(?:ugeplan|ugeoverblik|weekly\s+plan)\b", instructions, re.I)
+            _WEEKPLAN_OVERVIEW_RE.search(instructions)
+            or _WEEKPLAN_LABEL_RE.search(instructions)
+            or (subject_hint and _WEEKPLAN_SUBJECT_RE.search(subject_hint))
+            or _WEEKPLAN_BODY_RE.search(source_text)
         )
         wants_next_week = False
         parse_today_iso = today_iso
@@ -629,8 +646,9 @@ class AulaLocalAITaskEntity(
                 husk.extend(doc_parsed.get("husk") or [])
                 parent_tasks.extend(doc_parsed.get("parentTasks") or [])
         except EngineConnectionError as err:
+            reason = sanitize_last_error(err) or "engine_error"
             raise HomeAssistantError(
-                f"Aula Local Engine utilgængelig: {err}"
+                f"Aula Local Engine utilgængelig ({reason})"
             ) from err
 
         structure = getattr(task, "structure", None)

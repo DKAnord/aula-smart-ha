@@ -498,7 +498,7 @@ function normalizePresence(raw) {
 
 function classifyLesson(subject) {
   const s = String(subject || "").toLowerCase();
-  if (/(idræt|idraet|gymnastik|bevægelse)/.test(s)) {
+  if (/(idræt|idraet|gymnastik)/.test(s)) {
     return { cls: "hl-gear", icon: "🏃", isSpecial: true };
   }
   if (/(svøm|svoem)/.test(s)) {
@@ -850,9 +850,9 @@ function buildDemoData(count, demoCompletedSet, demoDismissedSet = new Set(), de
       stream: "parent_task",
       source: "post",
       title: "Indbetal 65 kr. til klassekassen (juleklip)",
-      mobilepay_box: "4821KP",
+      mobilepay_box: "1234AB",
       amount_dkk: 65,
-      quote: "Forældrerådet samler 65 kr. ind til materialer og æbleskiver på MobilePay Box 4821KP senest fredag.",
+      quote: "Forældrerådet samler 65 kr. ind til materialer og æbleskiver på MobilePay Box 1234AB senest fredag.",
       completed: isDone("demo-p1", false),
     },
     {
@@ -899,7 +899,7 @@ function buildDemoData(count, demoCompletedSet, demoDismissedSet = new Set(), de
       publishedAt: "2026-12-08T13:20:00",
       relevant: true,
       actionCount: 1,
-      summary: "Klassekassen samler 65 kr. på MobilePay Box 4821KP inden fredag.",
+      summary: "Klassekassen samler 65 kr. på MobilePay Box 1234AB inden fredag.",
     },
     {
       id: "demo-post-2",

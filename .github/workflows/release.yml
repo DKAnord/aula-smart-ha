@@ -13,8 +13,6 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Verify frontend card matches dist/
-        run: cmp -s dist/aula-smart-card.js custom_components/aula_smart/frontend/aula-smart-card.js
       - name: Package custom_components/aula_smart into aula_smart.zip
         run: git archive --format=zip -o aula_smart.zip HEAD:custom_components/aula_smart
       - name: Upload aula_smart.zip and aula-smart-card.js to Release
@@ -22,6 +20,6 @@ jobs:
         with:
           files: |
             aula_smart.zip
-            dist/aula-smart-card.js
+            custom_components/aula_smart/frontend/aula-smart-card.js
           generate_release_notes: true
           prerelease: ${{ contains(github.ref_name, '-') }}
