@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.6.5 - Privatlivs-, recorder- & ai_task-hærdning
+
+- **Privatliv & fejlredaktion (`diagnostics.py`, `coordinator.py`, `ai_task.py`, `websocket_api.py`):** Saniterer motorfejl via `sanitize_last_error()`, fjerner børnenavne fra advarselslogs og strammer base64-uploadvalidering via `content_base64` på executor-tråden.
+- **Recorder-hygiejne (`sensor.py`, `binary_sensor.py`):** Udvider `_unrecorded_attributes` på sensorer og binære `Klar til skole`-sensorer, så midlertidige børne-/status-/URL-attributter ikke skriver unødigt til Recorder.
+- **Lokal `ai_task` & kort (`ai_task.py`, `aula-smart-card.js`, `release.yml`):** Finpudser ugeplan-genkendelse og `*_json`-felter (`events_json`, `husk_json`, `actions_json`, `parent_tasks_json`), indsnævrer idræts-fremhævning i kortet (fjerner falsk match på `bevægelse`), udskifter demo-MobilePay Box med placeholder `1234AB` og fjerner den duplikerede `dist/aula-smart-card.js` (release pakker nu direkte fra `custom_components/aula_smart/frontend/aula-smart-card.js`).
+
 ## 0.6.4 - HA Core & HACS-hærdning (MRO, event-loop, Lovelace 2024.12+, WS-sikkerhed & reconfigure)
 
 - **Lokal `ai_task` (`ai_task.py`):**

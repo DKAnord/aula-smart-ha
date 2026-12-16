@@ -16,7 +16,7 @@ body:
     id: versions
     attributes:
       label: "Versioner (HA Core, Aula Smart, Aula Local Engine, scaarup/aula)"
-      placeholder: "HA 2026.12 · Aula Smart 0.6.4 · Engine 0.1.0 · scaarup/aula 0.1.77"
+      placeholder: "HA 2026.12 · Aula Smart 0.6.5 · Engine 0.1.0 · scaarup/aula 0.1.77"
     validations:
       required: true
   - type: textarea

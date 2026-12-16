@@ -663,7 +663,7 @@ class TestCollectorAndEntities(unittest.TestCase):
 
     def test_platforms_include_binary_sensor_and_button(self) -> None:
         manifest = json.loads((COMP_DIR / "manifest.json").read_text("utf-8"))
-        self.assertEqual(self.const_mod.VERSION, "0.6.4")
+        self.assertEqual(self.const_mod.VERSION, "0.6.5")
         self.assertEqual(manifest["version"], self.const_mod.VERSION)
         for platform in ("sensor", "todo", "calendar", "binary_sensor", "button"):
             self.assertIn(platform, self.const_mod.PLATFORMS)

@@ -94,7 +94,7 @@ Du behøver **ikke** bruge det medfølgende custom card. Integrationen opretter 
 
 ---
 
-## Dashboard-kortet `custom:aula-smart-card` (v0.6.4)
+## Dashboard-kortet `custom:aula-smart-card` (v0.6.5)
 
 Kortet registreres automatisk ved opstart på integrationens egen statiske sti (`/aula_smart/aula-smart-card.js`, rører ikke `/config/www/`), understøtter HA Sections auto-højde og kan tilpasses direkte via **Visual Card Editor** i Home Assistant UI uden YAML.
 
@@ -129,7 +129,7 @@ Kortet registreres automatisk ved opstart på integrationens egen statiske sti (
   - `show_search` - lokal hurtigsøgning (`🔍`)
   - `show_completed` - afkrydsede punkter
   - `show_refresh_button` - opdater-knap (`↻`)
-- **Indbygget demo-tilstand (`demo_children: 1..4`):** Sæt `demo_children: 1`, `2`, `3` eller `4` i editoren for straks at afprøve hele v0.6.4-oplevelsen (inkl. Papir & Ler-layout, ugeplaner, man–fre-skema, fødselsdage, booket samtale og lur-chip til dagtilbud) med anonymiserede danske demodata.
+- **Indbygget demo-tilstand (`demo_children: 1..4`):** Sæt `demo_children: 1`, `2`, `3` eller `4` i editoren for straks at afprøve hele v0.6.5-oplevelsen (inkl. Papir & Ler-layout, ugeplaner, man–fre-skema, fødselsdage, booket samtale og lur-chip til dagtilbud) med anonymiserede danske demodata.
 
 ```yaml
 type: custom:aula-smart-card

@@ -132,8 +132,8 @@ execFileSync(process.execPath, ["--check", SRC_CARD], { stdio: "pipe" });
 const srcBuf = fs.readFileSync(SRC_CARD);
 const srcText = srcBuf.toString("utf8");
 assert.ok(
-  srcText.includes('const CARD_VERSION = "0.6.4";'),
-  "CARD_VERSION must be bumped to 0.6.4",
+  srcText.includes('const CARD_VERSION = "0.6.5";'),
+  "CARD_VERSION must be bumped to 0.6.5",
 );
 const mpMatches = [...srcText.matchAll(/MobilePay Box ([0-9A-Z]{6})/g)].map((m) => m[1]);
 assert.ok(
