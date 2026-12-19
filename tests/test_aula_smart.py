@@ -2620,8 +2620,9 @@ class TestConfigFlowLifecycleAndEdgeCases(unittest.TestCase):
             self.assertEqual(existing_entry.data[self.const.CONF_ENGINE_URL], "http://aula-local-engine:8787")
             self.assertEqual(existing_entry.data[self.const.CONF_CHILDREN][0]["calendar_entity_id"], "calendar.skoleskema_soren")
 
-        # 4) Options flow casting
+        # 4) Options flow casting (HA 2024.12+ OptionsFlow sets config_entry on the flow instance)
         opt_flow = self.cf_mod.AulaSmartConfigFlow.async_get_options_flow(existing_entry)
+        opt_flow.config_entry = existing_entry
         opt_form = asyncio.run(opt_flow.async_step_init())
         self.assertEqual(opt_form["step_id"], "init")
         opt_res = asyncio.run(
@@ -2844,7 +2845,7 @@ class TestConfigFlowLifecycleAndEdgeCases(unittest.TestCase):
         self.assertLessEqual(len(first["timePlace"]), 120)
         self.assertLessEqual(len(first["rsvpPhone"]), 40)
         self.assertLessEqual(len(first["mobilePayBox"]), 40)
-        self.assertLessEqual(len(first["smsRsvpHref"]), 200)
+        self.assertIsNone(first["smsRsvpHref"])
         self.assertIsNone(first["amountDkk"])
         self.assertIsNone(coord.manual_actions[1]["amountDkk"])
 
@@ -4517,6 +4518,332 @@ class TestDaycareMultiChildAndFeedbackFlow(unittest.TestCase):
         self.assertNotIn("content_bytes", doc_kwargs[0])
         self.assertNotIn("secret-internal-engine", "\n".join(ws_logs.output))
         self.assertIn("timeout", ws_conn.errors[901][1])
+
+    def test_hardening_probatio_selectors_and_shape(self) -> None:
+        from types import SimpleNamespace
+
+        ai_mod = _load_submodule("ai_task")
+
+        class _FakeKey:
+            def __init__(self, key: str):
+                self.schema = key
+
+        class _FakeRequired(_FakeKey):
+            pass
+
+        _FakeRequired.__name__ = "Required"
+
+        class _FakeSelector:
+            def __init__(self, selector_type: str, config: dict | None = None):
+                self.selector_type = selector_type
+                self.config = config or {}
+
+        class _FakeAll:
+            def __init__(self, *validators):
+                self.validators = list(validators)
+
+        structure = SimpleNamespace(
+            schema={
+                _FakeRequired("relevant"): _FakeSelector("boolean"),
+                _FakeRequired("haster"): _FakeSelector("boolean"),
+                _FakeRequired("antal"): _FakeSelector("number"),
+                _FakeKey("events"): _FakeSelector("object", {"multiple": False}),
+                _FakeKey("actions"): _FakeSelector("object", {"multiple": True}),
+                _FakeKey("husk"): _FakeSelector("select", {"options": [], "multiple": True}),
+                _FakeRequired("extra_bool"): _FakeAll(object(), _FakeSelector("boolean")),
+                _FakeRequired("extra_num"): _FakeSelector("number"),
+                _FakeRequired("extra_txt"): _FakeSelector("text"),
+            }
+        )
+        shaped_empty = ai_mod.shape_structured_response(
+            structure,
+            actions=[],
+            husk=[],
+            parent_tasks=[],
+            today_iso="2026-12-19",
+        )
+        self.assertIs(shaped_empty["relevant"], False)
+        self.assertIs(shaped_empty["haster"], False)
+        self.assertEqual(shaped_empty["antal"], 0)
+        self.assertEqual(shaped_empty["events"], [])
+        self.assertEqual(shaped_empty["actions"], [])
+        self.assertEqual(shaped_empty["husk"], [])
+        self.assertIs(shaped_empty["extra_bool"], False)
+        self.assertEqual(shaped_empty["extra_num"], 0)
+        self.assertEqual(shaped_empty["extra_txt"], "")
+
+    def test_hardening_coordinator_force_race_hash_and_cause(self) -> None:
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from homeassistant.config_entries import ConfigEntry
+        from homeassistant.helpers.update_coordinator import UpdateFailed
+
+        coord_mod = _load_submodule("coordinator")
+        engine_mod = _load_submodule("engine_client")
+        const_mod = _load_submodule("const")
+
+        class _FakeState:
+            def __init__(self, state: str, attrs: dict):
+                self.state = state
+                self.attributes = attrs
+
+        health = engine_mod.EngineHealth(
+            ok=True, engine="aula-local-engine", version="0.1.0", parser_version="1.0.0",
+            ocr_enabled=True, ocr_available=True, onnx_enabled=False, onnx_available=False,
+            onnx_ready=False, onnx_model_id=None,
+        )
+
+        class _FlakyClient:
+            def __init__(self):
+                self.fail = False
+                self.calls = 0
+
+            async def async_health(self):
+                self.calls += 1
+                if self.fail:
+                    raise engine_mod.EngineConnectionError("HTTP 500 from http://secret-host:8787/v1/reconcile: BODY_LEAK")
+                return health
+
+            async def async_reconcile(self, _payload):
+                return {"ok": True, "today": "2026-12-19", "actions": [{"id": "a1", "title": "Madpakke"}], "husk": [{"id": "a1", "title": "Madpakke"}]}
+
+        class _NoopStore:
+            def __init__(self, *_a):
+                pass
+            async def async_save(self, _data):
+                return None
+
+        hass = SimpleNamespace(
+            data={},
+            states=SimpleNamespace(
+                get=lambda eid: _FakeState("Til stede", {"ugeplan": "Uge 51"}) if eid == "sensor.aula_freja" else None,
+                async_all=lambda _d=None: [],
+            ),
+        )
+        entry = ConfigEntry(
+            entry_id="e_hard",
+            data={const_mod.CONF_CHILDREN: [{"name": "Freja", "sensor_entity_id": "sensor.aula_freja", "institution_type": "school"}]},
+        )
+        client = _FlakyClient()
+        with patch.object(coord_mod, "Store", _NoopStore):
+            coord = coord_mod.AulaSmartCoordinator(hass, entry, client)
+
+        # 1) Initial poll succeeds and caches input hash
+        res1 = asyncio.run(coord._async_update_data())
+        coord.data = res1
+        self.assertFalse(res1["engine_degraded"])
+        self.assertIsNotNone(coord._last_input_hash)
+        self.assertEqual(client.calls, 1)
+
+        # 2) Forced poll fails -> must clear _last_input_hash and stay degraded on next unchanged poll
+        client.fail = True
+        coord._force_next = True
+        res2 = asyncio.run(coord._async_update_data())
+        coord.data = res2
+        self.assertTrue(res2["engine_degraded"])
+        self.assertEqual(res2["last_error"], "http_500")
+        self.assertIsNone(coord._last_input_hash)
+
+        res3 = asyncio.run(coord._async_update_data())
+        self.assertTrue(res3["engine_degraded"])
+        self.assertEqual(res3["last_error"], "http_500")
+        self.assertEqual(client.calls, 3)
+
+        # 3) First-refresh failure strips __cause__ (no URL/body leak)
+        coord._last_good = None
+        coord.data = None
+        coord._force_next = True
+        with self.assertRaises(UpdateFailed) as uf_ctx:
+            asyncio.run(coord._async_update_data())
+        self.assertEqual(str(uf_ctx.exception), "http_500")
+        self.assertIsNone(uf_ctx.exception.__cause__)
+
+        # 4) In-flight Poll 1 must not clear a forced refresh queued concurrently
+        client.fail = False
+        coord._last_good = None
+        coord._last_input_hash = None
+        coord._force_seq = 0
+        coord._handled_force_seq = 0
+        reconcile_calls = 0
+
+        async def _run_race():
+            nonlocal reconcile_calls
+            orig_collect = coord_mod.async_collect_reconcile_and_snapshot
+            gate = asyncio.Event()
+            entered = asyncio.Event()
+
+            async def _slow_collect(*args, **kwargs):
+                if reconcile_calls == 0:
+                    entered.set()
+                    await gate.wait()
+                return await orig_collect(*args, **kwargs)
+
+            orig_rec = client.async_reconcile
+
+            async def _count_rec(payload):
+                nonlocal reconcile_calls
+                reconcile_calls += 1
+                return await orig_rec(payload)
+
+            client.async_reconcile = _count_rec
+            with patch.object(coord_mod, "async_collect_reconcile_and_snapshot", _slow_collect):
+                t1 = asyncio.create_task(coord._async_update_data())
+                await entered.wait()
+                coord._force_seq += 1  # queued async_force_refresh while Poll 1 is in flight
+                gate.set()
+                coord.data = await t1
+                self.assertTrue(coord._force_next)
+                await coord._async_update_data()
+
+        asyncio.run(_run_race())
+        self.assertEqual(reconcile_calls, 2)
+        self.assertFalse(coord._force_next)
+
+    def test_hardening_uri_ssrf_redirects_ws_throttle_and_remove_entry(self) -> None:
+        import base64
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from homeassistant.config_entries import ConfigEntry
+        from homeassistant.exceptions import HomeAssistantError
+
+        const_mod = _load_submodule("const")
+        coord_mod = _load_submodule("coordinator")
+        slug_mod = _load_submodule("slug_helpers")
+        sensor_h = _load_submodule("sensor_helpers")
+        storage_h = _load_submodule("storage_helpers")
+        ws_mod = _load_submodule("websocket_api")
+        init_mod = _load_submodule("__init__")
+        engine_mod = _load_submodule("engine_client")
+
+        # 1) URI scheme allowlist across all 3 backend helpers
+        for bad in ("javascript:alert(1)", "data:text/html,<script>", "vbscript:msgbox(1)", "tel:+4520304050"):
+            self.assertIsNone(slug_mod.sanitize_sms_href(bad))
+            self.assertIsNone(sensor_h.compact_item({"id": "1", "title": "x", "smsRsvpHref": bad}, {})["sms_rsvp_href"])
+            self.assertIsNone(storage_h.normalize_confirmed_draft_items([{"title": "x", "smsRsvpHref": bad}], today_iso="2026-12-19")[0]["smsRsvpHref"])
+            self.assertIsNone(ws_mod._draft_action_view({"id": "1", "title": "x", "smsRsvpHref": bad})["sms_rsvp_href"])
+        good_sms = "sms:+4520304050?body=Ja"
+        self.assertEqual(slug_mod.sanitize_sms_href(good_sms), good_sms)
+        self.assertEqual(sensor_h.compact_item({"id": "1", "title": "x", "smsRsvpHref": good_sms}, {})["sms_rsvp_href"], good_sms)
+
+        # 2) Link-local / unspecified / multicast blocked, loopback & hostnames allowed
+        for bad_url in (
+            "http://169.254.169.254/latest/meta-data",
+            "http://[fe80::1]:8787",
+            "http://[::ffff:169.254.169.254]:8787",
+            "http://0.0.0.0:8787",
+        ):
+            self.assertIsNone(slug_mod.validate_engine_url(bad_url), bad_url)
+        for ok_url in ("http://127.0.0.1:8787", "http://[::1]:8787", "http://aula-local-engine:8787"):
+            self.assertEqual(slug_mod.validate_engine_url(ok_url), ok_url)
+
+        # 3) engine_client passes allow_redirects=False and blocks 307/308
+        captured_kwargs = {}
+
+        class _FakeResp:
+            status = 307
+            async def text(self): return "redirect"
+            async def json(self, content_type=None): return {}
+            async def __aenter__(self): return self
+            async def __aexit__(self, *_a): return False
+
+        class _FakeSession:
+            def request(self, _method, _url, **kwargs):
+                captured_kwargs.update(kwargs)
+                return _FakeResp()
+
+        client = engine_mod.AulaLocalEngineClient(_FakeSession(), "http://aula-local-engine:8787")
+        with self.assertRaises(engine_mod.EngineConnectionError) as redir_ctx:
+            asyncio.run(client.async_reconcile({"ok": True}))
+        self.assertIs(captured_kwargs.get("allow_redirects"), False)
+        self.assertIn("HTTP 307", str(redir_ctx.exception))
+
+        # 4) ws_parse_upload enforces concurrency lock & cooldown + clear_upload_throttle resets
+        class _SlowParseClient:
+            def __init__(self):
+                self.started = asyncio.Event()
+                self.release = asyncio.Event()
+                self.calls = 0
+
+            async def async_parse_document(self, **_kw):
+                self.calls += 1
+                self.started.set()
+                await self.release.wait()
+                return {"ok": True, "extraction": {}, "actions": []}
+
+        class _WSConn:
+            def __init__(self):
+                self.results = {}
+                self.errors = {}
+            def send_result(self, mid, payload=None):
+                self.results[mid] = payload
+            def send_error(self, mid, code, message):
+                self.errors[mid] = (code, message)
+
+        async def _run_exec(fn, *args):
+            return fn(*args)
+
+        hass = SimpleNamespace(data={}, async_add_executor_job=_run_exec)
+        entry = ConfigEntry(entry_id="e_ws_thr", data={})
+        slow_client = _SlowParseClient()
+        coord = coord_mod.AulaSmartCoordinator(hass, entry, slow_client)
+        hass.data = {const_mod.DOMAIN: {entry.entry_id: coord}}
+        conn = _WSConn()
+        b64 = base64.b64encode(b"ok").decode("ascii")
+        msg = lambda mid: {"id": mid, "type": "aula_smart/parse_upload", "filename": "a.pdf", "mime_type": "application/pdf", "content_base64": b64}
+
+        async def _run_throttle():
+            t1 = asyncio.create_task(ws_mod.ws_parse_upload(hass, conn, msg(1)))
+            await slow_client.started.wait()
+            await ws_mod.ws_parse_upload(hass, conn, msg(2))
+            slow_client.release.set()
+            await t1
+            # Immediately after completion -> cooldown rejects rapid retry
+            await ws_mod.ws_parse_upload(hass, conn, msg(3))
+            ws_mod.clear_upload_throttle(hass, entry.entry_id)
+
+        asyncio.run(_run_throttle())
+        self.assertEqual(conn.errors[2][0], "upload_in_progress")
+        self.assertEqual(conn.errors[3][0], "rate_limited")
+        self.assertTrue(conn.results[1]["ok"])
+        self.assertEqual(slow_client.calls, 1)
+
+        # 5) async_remove_entry removes persisted Store
+        removed = []
+
+        class _FakeStore:
+            def __init__(self, _hass, _ver, key):
+                self.key = key
+
+            async def async_remove(self):
+                removed.append(self.key)
+
+        with patch.object(init_mod, "Store", _FakeStore):
+            asyncio.run(init_mod.async_remove_entry(hass, entry))
+        self.assertEqual(removed, [f"{const_mod.DOMAIN}.{entry.entry_id}"])
+
+        # 6) parse_text / parse_media sanitize __cause__ (from None)
+        async def _raise_eng(*_a, **_kw):
+            raise engine_mod.EngineConnectionError("HTTP 500 from http://secret-host:8787/x: LEAK")
+
+        svc_hass = SimpleNamespace(
+            data={const_mod.DOMAIN: {entry.entry_id: coord}},
+            async_add_executor_job=_run_exec,
+            services=SimpleNamespace(
+                registered={},
+                has_service=lambda d, s: (d, s) in svc_hass.services.registered,
+                async_register=lambda d, s, h, **kw: svc_hass.services.registered.__setitem__((d, s), h),
+            ),
+        )
+        coord.client = SimpleNamespace(async_parse_text=_raise_eng, async_parse_document=_raise_eng)
+        init_mod._register_services(svc_hass)
+        with self.assertRaises(HomeAssistantError) as pt_ctx:
+            asyncio.run(svc_hass.services.registered[(const_mod.DOMAIN, "parse_text")](SimpleNamespace(data={"text": "hej"})))
+        self.assertIsNone(pt_ctx.exception.__cause__)
+
+        with patch.object(init_mod, "_read_allowed_media_file", return_value=("a.pdf", "a", "application/pdf", b"pdf")):
+            with self.assertRaises(HomeAssistantError) as pm_ctx:
+                asyncio.run(svc_hass.services.registered[(const_mod.DOMAIN, "parse_media")](SimpleNamespace(data={"file_path": "/media/a.pdf"})))
+        self.assertIsNone(pm_ctx.exception.__cause__)
 
 
 if __name__ == "__main__":

@@ -1,5 +1,10 @@
 # Changelog
 
+## [Unreleased]
+
+- **Backend & sikkerhedshærdning:** Rettet `probatio.Schema`/HA `selector.Selector`-serialisering i `ai_task.py`, erstattet `_force_next`-bool med sekvenstællere og ryddet `_last_input_hash` ved `EngineConnectionError` i `coordinator.py`, skiftet 5 `from err` til `from None`, strammet `sanitize_sms_href()` + link-local/unspecified IP-blokering + `allow_redirects=False`, tilføjet per-entry/bruger OCR-upload throttling og `async_remove_entry`, og opdateret `OptionsFlow` til HA `2024.12+`.
+- **Frontend-kort (`aula-smart-card.js`):** Rettet WCAG-kontrast (fjernet opacity på `.circ-meta`/`.feedback-link`, `.day-bar-count` baggrund), `.cc-sleep` `box-sizing: border-box` og smal-kort wrapping, `_maybeFetchRichData()` cache-nøgle m. `husk_entity`, demo→live kladderydning, detach/reattach flag-reset (`_refreshing`, `_copiedBox`, `_toast`, `_richLoading`), `unknown`-tilstand, `aria-label` på scanner-felter samt +3 pytest- og sektion 20 JS-regressionstests.
+
 ## 0.6.5 - Privatlivs-, recorder- & ai_task-hærdning
 
 - **Privatliv & fejlredaktion (`diagnostics.py`, `coordinator.py`, `ai_task.py`, `websocket_api.py`):** Saniterer motorfejl via `sanitize_last_error()`, fjerner børnenavne fra advarselslogs og strammer base64-uploadvalidering via `content_base64` på executor-tråden.

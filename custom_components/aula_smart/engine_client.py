@@ -141,9 +141,13 @@ class AulaLocalEngineClient:
         )
         try:
             async with self._session.request(
-                method, url, json=json_body, timeout=timeout
+                method, url, json=json_body, timeout=timeout, allow_redirects=False
             ) as resp:
                 text = await resp.text()
+                if 300 <= resp.status < 400:
+                    raise EngineConnectionError(
+                        f"HTTP {resp.status} redirect blocked from {url}"
+                    )
                 if resp.status >= 400:
                     raise EngineConnectionError(
                         f"HTTP {resp.status} from {url}: {text[:200]}"

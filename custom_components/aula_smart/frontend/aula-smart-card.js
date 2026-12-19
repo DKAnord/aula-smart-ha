@@ -1171,19 +1171,41 @@ class AulaSmartCard extends HTMLElement {
     this._richRetryCount = 0;
     this._richRetryUntil = 0;
     this._richRetryTimer = null;
+    this._richGen = 0;
+    this._hasSetConfig = false;
     this._highlightTimer = null;
     this._demoSlipTimer = null;
     this._disconnected = false;
+    this._needsReconnectRender = false;
     this._renderedOnce = false;
     this._lastRefs = [undefined, undefined, undefined];
   }
 
   connectedCallback() {
     this._disconnected = false;
+    if (this._needsReconnectRender && this._renderedOnce) {
+      this._needsReconnectRender = false;
+      this._render();
+    }
   }
 
   disconnectedCallback() {
     this._disconnected = true;
+    const hadTransientUi = Boolean(
+      this._refreshing || this._copiedBox || this._toast || this._richLoading,
+    );
+    const wasRichLoading = this._richLoading;
+    this._refreshing = false;
+    this._copiedBox = "";
+    this._toast = null;
+    this._richLoading = false;
+    this._richGen += 1;
+    if (wasRichLoading) {
+      this._richFetchedKey = null;
+    }
+    if (hadTransientUi) {
+      this._needsReconnectRender = true;
+    }
     for (const key of [
       "_toastTimer",
       "_copiedTimer",
@@ -1317,19 +1339,73 @@ class AulaSmartCard extends HTMLElement {
       : 0;
 
     const prevLayout = this._config?.layout;
+    const prevEntity = String(this._config?.husk_entity || "");
+    const prevDemo = this._config?.demo_children ?? 0;
+    const prevChildFilter = String(this._config?.child_filter || "");
+    const nextChildFilter = String(config.child_filter || "").trim();
     this._config = {
       ...DEFAULT_CONFIG,
       ...config,
       layout,
       accent_theme,
       demo_children,
-      child_filter: String(config.child_filter || "").trim(),
+      child_filter: nextChildFilter,
     };
+    const nextEntity = String(this._config.husk_entity || "");
+    const entityChanged = this._hasSetConfig && prevEntity !== nextEntity;
+    const demoChanged = this._hasSetConfig && prevDemo !== demo_children;
+    const filterChanged = this._hasSetConfig && prevChildFilter !== nextChildFilter;
+    this._hasSetConfig = true;
+
     if (prevLayout && prevLayout !== layout) {
       this._scheduleOpen = null;
     }
+    if (entityChanged || demoChanged || filterChanged) {
+      this._scannerOpen = false;
+      this._scannerStep = "pick";
+      this._scannerDrafts = [];
+      this._scannerFileName = "";
+      this._scannerError = "";
+      this._scannerWarning = "";
+      this._scannerSummary = "";
+      this._scannerChild = "";
+      this._scannerChildTouched = false;
+    }
+    if (entityChanged || demoChanged) {
+      this._searchOpen = false;
+      this._searchQuery = "";
+      this._selectedChild = "";
+      this._expanded.clear();
+      this._weekplanChild = "";
+      this._highlightQuote = "";
+      this._richData = null;
+      this._richFetchedKey = null;
+      this._richLastAttemptKey = null;
+      this._richLoading = false;
+      this._richRetryCount = 0;
+      this._richRetryUntil = 0;
+      this._richGen += 1;
+      if (this._richRetryTimer) {
+        clearTimeout(this._richRetryTimer);
+        this._richRetryTimer = null;
+      }
+      this._optimisticCompleted.clear();
+      this._optimisticDismissed.clear();
+      this._optimisticDismissedMap.clear();
+      this._optimisticRestored.clear();
+      if (demoChanged) {
+        this._toast = null;
+        if (this._toastTimer) {
+          clearTimeout(this._toastTimer);
+          this._toastTimer = null;
+        }
+      }
+    }
     this._ensureValidTab();
     this._render();
+    if ((entityChanged || demoChanged) && this._hass && demo_children === 0) {
+      this._maybeFetchRichData(this._findEntity(this._config.husk_entity, "_husk"), true);
+    }
   }
 
   _isScheduleExpanded(layout) {
@@ -1345,8 +1421,9 @@ class AulaSmartCard extends HTMLElement {
     if (typeof this._hass?.callWS !== "function") return;
     if (this._richLoading) return;
 
+    const entityKey = this._config.husk_entity || "__auto__";
     const updated = huskState?.attributes?.updated;
-    const key = updated ? String(updated) : "__initial__";
+    const key = `${entityKey}::${updated ? String(updated) : "__initial__"}`;
     if (!force && this._richFetchedKey === key) return;
     if (
       !force &&
@@ -1362,11 +1439,13 @@ class AulaSmartCard extends HTMLElement {
       this._richRetryTimer = null;
     }
 
+    const gen = ++this._richGen;
     this._richLastAttemptKey = key;
     this._richLoading = true;
     this._richFetchedKey = key;
 
     const scheduleRetry = () => {
+      if (this._disconnected || gen !== this._richGen) return;
       this._richLoading = false;
       this._richFetchedKey = null;
       const delays = [5000, 15000, 30000];
@@ -1377,26 +1456,24 @@ class AulaSmartCard extends HTMLElement {
         clearTimeout(this._richRetryTimer);
         this._richRetryTimer = null;
       }
-      if (!this._disconnected) {
-        this._richRetryTimer = setTimeout(() => {
-          this._richRetryTimer = null;
-          if (this._disconnected || !this._hass) return;
-          const latestHusk = this._findEntity(this._config.husk_entity, "_husk");
-          this._maybeFetchRichData(latestHusk, true);
-        }, backoffMs);
-        if (typeof this._richRetryTimer?.unref === "function") {
-          this._richRetryTimer.unref();
-        }
+      this._richRetryTimer = setTimeout(() => {
+        this._richRetryTimer = null;
+        if (this._disconnected || gen !== this._richGen || !this._hass) return;
+        const latestHusk = this._findEntity(this._config.husk_entity, "_husk");
+        this._maybeFetchRichData(latestHusk, true);
+      }, backoffMs);
+      if (typeof this._richRetryTimer?.unref === "function") {
+        this._richRetryTimer.unref();
       }
     };
 
     try {
       Promise.resolve(this._hass.callWS({ type: "aula_smart/get_rich_data" }))
         .then((res) => {
+          if (this._disconnected || gen !== this._richGen) return;
           this._richLoading = false;
           this._richRetryCount = 0;
           this._richRetryUntil = 0;
-          if (this._disconnected) return;
           if (res && typeof res === "object") {
             this._richData = res;
             const serverDismissedIds = new Set(
@@ -1558,6 +1635,7 @@ class AulaSmartCard extends HTMLElement {
   }
 
   _showToast(text, opts = {}) {
+    if (this._disconnected) return;
     this._toast = { text, undoId: opts.undoId || "", tone: opts.tone || "default" };
     this._render();
     if (this._toastTimer) clearTimeout(this._toastTimer);
@@ -1599,6 +1677,7 @@ class AulaSmartCard extends HTMLElement {
           status: nextCompleted ? "completed" : "needs_action",
         }),
       ).catch(() => {
+        if (this._disconnected) return;
         this._optimisticCompleted.delete(item.id);
         this._showToast("Kunne ikke opdatere punktet", { tone: "error" });
       });
@@ -1633,10 +1712,12 @@ class AulaSmartCard extends HTMLElement {
         }),
       )
         .then(() => {
+          if (this._disconnected) return;
           const huskState = this._findEntity(this._config.husk_entity, "_husk");
           this._maybeFetchRichData(huskState, true);
         })
         .catch(() => {
+          if (this._disconnected) return;
           this._optimisticDismissed.delete(id);
           this._optimisticDismissedMap.delete(id);
           this._showToast("Kunne ikke skjule punktet", { tone: "error" });
@@ -1671,10 +1752,12 @@ class AulaSmartCard extends HTMLElement {
         }),
       )
         .then(() => {
+          if (this._disconnected) return;
           const huskState = this._findEntity(this._config.husk_entity, "_husk");
           this._maybeFetchRichData(huskState, true);
         })
         .catch(() => {
+          if (this._disconnected) return;
           this._optimisticRestored.delete(actionId);
           this._showToast("Kunne ikke gendanne punktet", { tone: "error" });
         });
@@ -1757,8 +1840,10 @@ class AulaSmartCard extends HTMLElement {
       return;
     }
 
+    const startDemo = this._config.demo_children;
     try {
       const content_base64 = await readFileAsBase64(file);
+      if (this._disconnected || startDemo !== this._config.demo_children) return;
       const payload = {
         type: "aula_smart/parse_upload",
         filename: this._scannerFileName,
@@ -1768,6 +1853,7 @@ class AulaSmartCard extends HTMLElement {
       if (effectiveChild) payload.child = effectiveChild;
 
       const res = await this._hass.callWS(payload);
+      if (this._disconnected || startDemo !== this._config.demo_children) return;
       if (!res || res.ok === false) {
         throw new Error(res?.error || "Kunne ikke læse sedlen lokalt.");
       }
@@ -1831,6 +1917,7 @@ class AulaSmartCard extends HTMLElement {
       this._scannerStep = "review";
       this._render();
     } catch (err) {
+      if (this._disconnected || startDemo !== this._config.demo_children) return;
       this._scannerStep = "error";
       this._scannerError = String(err?.message || err || "Ukendt fejl under lokal analyse.");
       this._render();
@@ -1931,6 +2018,7 @@ class AulaSmartCard extends HTMLElement {
       return;
     }
 
+    const startDemo = this._config.demo_children;
     this._scannerStep = "saving";
     this._render();
 
@@ -1942,6 +2030,7 @@ class AulaSmartCard extends HTMLElement {
         is_ocr: true,
         items: selected,
       });
+      if (this._disconnected || startDemo !== this._config.demo_children) return;
       if (res && res.ok === false) {
         throw new Error(res.error || "Kunne ikke gemme punkterne.");
       }
@@ -1954,6 +2043,7 @@ class AulaSmartCard extends HTMLElement {
       this._maybeFetchRichData(huskState, true);
       this._showToast("Gemt til overblik ✓", { tone: "ok" });
     } catch (err) {
+      if (this._disconnected || startDemo !== this._config.demo_children) return;
       this._scannerStep = "review";
       this._scannerError = String(err?.message || err || "Kunne ikke gemme punkterne.");
       this._render();
@@ -2024,7 +2114,8 @@ class AulaSmartCard extends HTMLElement {
     this._lastRefs = [huskState, tasksState, postsState];
 
     const has_entities = Boolean(huskState || tasksState || postsState);
-    const husk_unavailable = huskState?.state === "unavailable";
+    const husk_unavailable =
+      huskState?.state === "unavailable" || huskState?.state === "unknown";
     const hAttrs = huskState?.attributes || {};
     const source_unavailable = Boolean(hAttrs.source_unavailable);
     const engine_degraded = Boolean(hAttrs.engine_degraded);
@@ -3537,11 +3628,11 @@ class AulaSmartCard extends HTMLElement {
                 </label>
                 <span class="draft-num">#${idx + 1}</span>
               </div>
-              <input type="text" class="draft-input" data-action="draft-field" data-field="title" data-idx="${idx}" value="${esc(d.title)}" placeholder="Titel f.eks. Husk regntøj til skovtur" />
+              <input type="text" class="draft-input" data-action="draft-field" data-field="title" data-idx="${idx}" aria-label="Titel for punkt ${idx + 1}" value="${esc(d.title)}" placeholder="Titel f.eks. Husk regntøj til skovtur" />
               <div class="draft-grid">
-                <input type="date" class="draft-input" data-action="draft-field" data-field="date" data-idx="${idx}" value="${esc(d.date)}" />
-                <select class="draft-input" data-action="draft-field" data-field="type" data-idx="${idx}">${typeOpts}</select>
-                <select class="draft-input" data-action="draft-field" data-field="child" data-idx="${idx}">${cOpts}</select>
+                <input type="date" class="draft-input" data-action="draft-field" data-field="date" data-idx="${idx}" aria-label="Dato for punkt ${idx + 1}" value="${esc(d.date)}" />
+                <select class="draft-input" data-action="draft-field" data-field="type" data-idx="${idx}" aria-label="Type for punkt ${idx + 1}">${typeOpts}</select>
+                <select class="draft-input" data-action="draft-field" data-field="child" data-idx="${idx}" aria-label="Barn for punkt ${idx + 1}">${cOpts}</select>
               </div>
               ${metaChips.length > 0 ? `<div class="chips">${metaChips.join("")}</div>` : ""}
               ${d.quote ? `<div class="draft-quote">"${esc(d.quote)}"</div>` : ""}
@@ -4079,7 +4170,7 @@ class AulaSmartCard extends HTMLElement {
           background: var(--warn-soft); color: var(--warn-fg); border: 1px solid var(--warn-border);
           padding: 1px 8px; border-radius: 999px; font-weight: 600;
         }
-        .circ-meta { font-variant-numeric: tabular-nums; opacity: 0.9; }
+        .circ-meta { font-variant-numeric: tabular-nums; }
         .head-right { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
         .pill {
           display: inline-flex; align-items: center; gap: 5px;
@@ -4287,6 +4378,7 @@ class AulaSmartCard extends HTMLElement {
           margin-top: 2px; display: inline-flex; align-items: center; gap: 4px;
           font-size: 0.69rem; font-weight: 600; font-variant-numeric: tabular-nums;
           padding: 2px 8px; border-radius: 999px; width: fit-content; max-width: 100%;
+          box-sizing: border-box;
           background: var(--indigo-soft); color: var(--indigo-fg);
           white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
         }
@@ -4354,7 +4446,7 @@ class AulaSmartCard extends HTMLElement {
 
         /* Segmented Control (Dag | Uge & Denne | Næste uge) */
         .seg-toggle {
-          display: inline-flex; padding: 3px; border-radius: 999px;
+          display: inline-flex; padding: 3px; border-radius: 999px; max-width: 100%; box-sizing: border-box;
           background: var(--surface); border: 1px solid var(--line); gap: 2px;
         }
         .seg-btn {
@@ -4415,13 +4507,17 @@ class AulaSmartCard extends HTMLElement {
           font-weight: 550; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
         }
         .sch-row-note {
-          margin-left: auto; font-size: 0.7rem; color: var(--subtle);
+          margin-left: auto; font-size: 0.7rem; color: var(--muted);
           white-space: nowrap; flex-shrink: 0;
         }
         .sch-row.hl-gear { background: var(--warn-soft); border-color: var(--warn-border); }
         .sch-row.hl-swim { background: var(--indigo-soft); border-color: color-mix(in srgb, var(--indigo) 34%, transparent); }
         .sch-row.hl-lib { background: var(--clay-soft); border-color: var(--clay-border); }
         .sch-row.hl-outdoor { background: var(--ok-soft); border-color: var(--ok-border); }
+        .sch-row.hl-gear .sch-row-note,
+        .sch-row.hl-swim .sch-row-note,
+        .sch-row.hl-lib .sch-row-note,
+        .sch-row.hl-outdoor .sch-row-note { color: var(--txt); }
         .sch-row.hl-gear .sch-row-subj,
         .sch-row.hl-swim .sch-row-subj,
         .sch-row.hl-lib .sch-row-subj,
@@ -4569,7 +4665,7 @@ class AulaSmartCard extends HTMLElement {
         .day-bar-count {
           display: inline-flex; align-items: center; justify-content: center;
           min-width: 22px; height: 22px; padding: 0 7px; border-radius: 999px;
-          background: rgba(255, 255, 255, 0.18); color: var(--accent-text);
+          background: rgba(0, 0, 0, 0.24); color: var(--accent-text);
           font-family: var(--font-body); font-size: 0.72rem; font-weight: 700; font-variant-numeric: tabular-nums;
         }
         .day-group-list { display: flex; flex-direction: column; gap: 7px; padding: 9px; }
@@ -4626,7 +4722,7 @@ class AulaSmartCard extends HTMLElement {
         .set-pill.acked .svg-ico { color: var(--ok-fg); }
         .quote-btn {
           border: none; background: transparent; color: var(--subtle); cursor: pointer;
-          width: 26px; height: 32px; display: inline-flex; align-items: center; justify-content: center;
+          width: 32px; height: 32px; display: inline-flex; align-items: center; justify-content: center;
           border-radius: 8px; padding: 0;
         }
         .quote-btn .svg-ico { width: 15px; height: 15px; }
@@ -4663,14 +4759,15 @@ class AulaSmartCard extends HTMLElement {
         .feedback-link {
           display: inline-flex; align-items: center; gap: 3px;
           font-size: 0.72rem; font-weight: 550; color: var(--muted);
-          text-decoration: none; opacity: 0.85; transition: color 0.15s ease, opacity 0.15s ease;
+          text-decoration: none; transition: color 0.15s ease;
         }
-        .feedback-link:hover { color: var(--txt); text-decoration: underline; opacity: 1; }
+        .feedback-link:hover { color: var(--txt); text-decoration: underline; }
         .quote-feedback-link { margin-top: 2px; align-self: flex-start; }
         .card-footer-feedback {
           margin-top: 10px; padding-top: 8px; border-top: 1px dashed var(--line);
           text-align: center;
         }
+        .card-footer-feedback .feedback-link { padding: 9px 6px; min-height: 32px; box-sizing: border-box; }
         .empty { text-align: center; padding: 14px 8px; color: var(--muted); font-size: 0.85rem; }
         .empty-sub { margin-top: 6px; font-size: 0.78rem; line-height: 1.45; color: var(--muted); opacity: 0.9; }
         .empty-sub strong { color: var(--txt); font-weight: 600; }
@@ -4800,6 +4897,7 @@ class AulaSmartCard extends HTMLElement {
         .paper-panel {
           background: var(--card-bg); border: 1px solid var(--line);
           border-radius: 20px; padding: 13px 14px; box-shadow: var(--card-shadow);
+          min-width: 0; box-sizing: border-box;
         }
         .panel-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
         .panel-title { font-family: var(--font-display); font-size: 0.92rem; font-weight: 600; color: var(--txt); }
@@ -4840,6 +4938,14 @@ class AulaSmartCard extends HTMLElement {
           font-family: inherit;
         }
         .compact-tasks-list { margin-top: 7px; }
+        @container (max-width: 340px) {
+          .row { flex-wrap: wrap; }
+          .row .body { flex: 1 1 100%; }
+          .row-actions { width: 100%; justify-content: flex-end; }
+          .quote-action-btn { max-width: 100%; overflow-wrap: anywhere; white-space: normal; text-align: center; }
+          .seg-toggle { flex-wrap: wrap; border-radius: 14px; }
+          .seg-btn { max-width: 100%; white-space: normal; }
+        }
       </style>
     `;
   }

@@ -53,7 +53,8 @@ class AulaSmartCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._completed_ids: dict[str, str] = {}
         self._dismissed_ids: dict[str, str] = {}
         self._manual_actions: list[dict[str, Any]] = []
-        self._force_next = False
+        self._force_seq = 0
+        self._handled_force_seq = 0
         self._unsub_state: CALLBACK_TYPE | None = None
         self._unsub_debounce: CALLBACK_TYPE | None = None
         self.active_platforms: list[str] = []
@@ -155,9 +156,20 @@ class AulaSmartCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 unsub()
                 setattr(self, attr, None)
 
+    @property
+    def _force_next(self) -> bool:
+        return self._force_seq > self._handled_force_seq
+
+    @_force_next.setter
+    def _force_next(self, value: bool) -> None:
+        if value:
+            self._force_seq += 1
+        else:
+            self._handled_force_seq = self._force_seq
+
     async def async_force_refresh(self) -> None:
         """Bypass input-hash cache and re-run local analysis immediately."""
-        self._force_next = True
+        self._force_seq += 1
         await self.async_refresh()
 
     async def async_add_note(
@@ -238,6 +250,8 @@ class AulaSmartCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         ][-_MAX_MANUAL_ACTIONS:]
 
     async def _async_update_data(self) -> dict[str, Any]:
+        target_force_seq = self._force_seq
+        is_forced = target_force_seq > self._handled_force_seq
         if not self.children_cfg:
             today_iso = dt_util.now().date().isoformat()
             try:
@@ -251,7 +265,7 @@ class AulaSmartCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                         "engine_degraded": True,
                         "last_error": safe_err,
                     }
-                raise UpdateFailed(safe_err) from err
+                raise UpdateFailed(safe_err) from None
             engine_only_data = {
                 "ok": True,
                 "engine_only": True,
@@ -292,9 +306,9 @@ class AulaSmartCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
         all_unavailable = bool(snapshot.get("all_children_unavailable"))
         any_unavailable = bool(snapshot.get("any_child_unavailable"))
-        if self._last_good is not None and (all_unavailable or (any_unavailable and not self._force_next)):
+        if self._last_good is not None and (all_unavailable or (any_unavailable and not is_forced)):
             if all_unavailable:
-                self._force_next = False
+                self._handled_force_seq = max(self._handled_force_seq, target_force_seq)
             _LOGGER.warning("Configured Aula child sensor(s) unavailable; preserving last-good data")
             preserved_snap = self._last_snapshot if isinstance(self._last_snapshot, dict) else snapshot
             return _with_live_snapshot(
@@ -325,7 +339,7 @@ class AulaSmartCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             or not prior_had_wp
             or ((payload.get("posts") or payload.get("messages")) and not last_good_has_actions)
         )
-        if (empty_ugeplan_glitch or not has_any_content) and self._last_good is not None and not self._force_next:
+        if (empty_ugeplan_glitch or not has_any_content) and self._last_good is not None and not is_forced:
             if empty_ugeplan_glitch:
                 _LOGGER.warning(
                     "Aula weekPlans unexpectedly empty for %d child(ren); preserving last-good data",
@@ -339,19 +353,26 @@ class AulaSmartCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         input_hash = hashlib.sha256(
             json.dumps(payload, sort_keys=True, ensure_ascii=False).encode("utf-8")
         ).hexdigest()
-        if not self._force_next and self._last_input_hash == input_hash and self._last_good is not None:
+        currently_degraded = bool((self.data or {}).get("engine_degraded"))
+        if (
+            not is_forced
+            and not currently_degraded
+            and self._last_input_hash == input_hash
+            and self._last_good is not None
+        ):
             if not any_unavailable:
                 self._last_snapshot = snapshot
             return _with_live_snapshot(
                 {**self._last_good, "source_unavailable": any_unavailable}, snapshot, self._manual_actions
             )
 
-        self._force_next = False
+        self._handled_force_seq = max(self._handled_force_seq, target_force_seq)
         try:
             health = await self.client.async_health()
             self._last_health = health
             result = await self.client.async_reconcile(payload)
         except EngineConnectionError as err:
+            self._last_input_hash = None
             safe_err = sanitize_last_error(err) or "engine_error"
             if self._last_good is not None:
                 _LOGGER.warning("aula-local-engine unreachable (%s); keeping last-good data", safe_err)
@@ -360,7 +381,7 @@ class AulaSmartCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     {**self._last_good, "engine_degraded": True, "source_unavailable": any_unavailable, "last_error": safe_err},
                     preserved_snap, self._manual_actions,
                 )
-            raise UpdateFailed(safe_err) from err
+            raise UpdateFailed(safe_err) from None
 
         base_enriched = {
             **result, "updated": dt_util.now().isoformat(), "engine_degraded": False,

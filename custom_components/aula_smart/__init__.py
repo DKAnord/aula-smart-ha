@@ -19,6 +19,7 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.service import async_register_admin_service
+from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
 
 from .const import (
@@ -29,12 +30,13 @@ from .const import (
     MAX_MEDIA_FILE_BYTES,
     MAX_PARSE_TEXT_CHARS,
     PLATFORMS,
+    STORAGE_VERSION,
     VERSION,
 )
 from .coordinator import AulaSmartCoordinator
 from .diagnostics import sanitize_last_error
 from .engine_client import AulaLocalEngineClient, EngineConnectionError
-from .websocket_api import async_register_websocket_commands
+from .websocket_api import async_register_websocket_commands, clear_upload_throttle
 
 _LOGGER = logging.getLogger(__name__)
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
@@ -101,12 +103,19 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         coordinator: AulaSmartCoordinator | None = domain_data.pop(entry.entry_id, None)
         if coordinator:
             coordinator.teardown_listeners()
+        clear_upload_throttle(hass, entry.entry_id)
         if not any(isinstance(v, AulaSmartCoordinator) for v in domain_data.values()):
             for service in (SERVICE_REFRESH, SERVICE_PARSE_TEXT, SERVICE_PARSE_MEDIA):
                 if hass.services.has_service(DOMAIN, service):
                     hass.services.async_remove(DOMAIN, service)
             hass.data.pop(INST_PROFILE_IDS_KEY, None)
     return unload_ok
+
+
+async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """Remove persisted integration storage when a config entry is deleted."""
+    clear_upload_throttle(hass, entry.entry_id)
+    await Store(hass, STORAGE_VERSION, f"{DOMAIN}.{entry.entry_id}").async_remove()
 
 
 async def _async_reload_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
@@ -224,7 +233,7 @@ def _register_services(hass: HomeAssistant) -> None:
             reason = sanitize_last_error(err) or "engine_error"
             raise HomeAssistantError(
                 f"Aula Local Engine unavailable ({reason})."
-            ) from err
+            ) from None
 
         if save_as_note:
             note_id = call.data.get("note_id") or hashlib.sha256(
@@ -264,7 +273,7 @@ def _register_services(hass: HomeAssistant) -> None:
             reason = sanitize_last_error(err) or "engine_error"
             raise HomeAssistantError(
                 f"Aula Local Engine unavailable ({reason})."
-            ) from err
+            ) from None
 
         if save_as_note and result.get("actions"):
             note_id = str(

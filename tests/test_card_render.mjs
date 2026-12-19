@@ -1835,4 +1835,96 @@ for (const layout of layouts) {
   );
 }
 
+// 20) Hardening regression tests: contrast, box-sizing, unknown state, detach/reattach,
+//     cache key + demo OCR draft clearing, scanner draft aria-labels, detached retry guard.
+{
+  // 20a) CSS hardening checks
+  const styleCard = new CardClass();
+  styleCard.setConfig({ layout: "standard", demo_children: 1 });
+  const cssHtml = styleCard.shadowRoot.innerHTML;
+  assert.ok(!/\.circ-meta\s*\{[^}]*opacity:\s*0\.9/.test(cssHtml), ".circ-meta must not apply opacity: 0.9");
+  assert.ok(!/\.feedback-link\s*\{[^}]*opacity:\s*0\.85/.test(cssHtml), ".feedback-link must not apply opacity: 0.85");
+  assert.ok(/\.cc-sleep\s*\{[^}]*box-sizing:\s*border-box/.test(cssHtml), ".cc-sleep must use box-sizing: border-box");
+  assert.ok(/\.day-bar-count\s*\{[^}]*rgba\(0,\s*0,\s*0,\s*0\.24\)/.test(cssHtml), ".day-bar-count must use dark scrim for WCAG contrast");
+  assert.ok(/@container\s*\(max-width:\s*340px\)/.test(cssHtml), "Must include narrow 340px container rule for .row/.quote-panel/.seg-toggle");
+  assert.ok(/\.sch-row\.hl-gear\s+\.sch-row-note[\s\S]*color:\s*var\(--txt\)/.test(cssHtml), "Highlighted .sch-row-note must use var(--txt)");
+
+  // 20b) state === "unknown" renders awaiting-data UI (not healthy/idle copy)
+  const unkCard = new CardClass();
+  unkCard.setConfig({ layout: "standard", husk_entity: "sensor.aula_smart_local_husk" });
+  unkCard.hass = {
+    states: {
+      "sensor.aula_smart_local_husk": { state: "unknown", attributes: { items: [], today: "2026-12-19" } },
+    },
+  };
+  const unkHtml = unkCard.shadowRoot.innerHTML;
+  assert.ok(
+    unkHtml.includes("Afventer synkronisering") || unkHtml.includes("Venter på data"),
+    "state === 'unknown' must show awaiting-data state instead of idle copy",
+  );
+
+  // 20c) Detach resets transient flags (_refreshing, _copiedBox, _toast, _richLoading)
+  const detCard = new CardClass();
+  detCard.setConfig({ layout: "standard", demo_children: 1 });
+  detCard._refreshing = true;
+  detCard._copiedBox = "1234AB";
+  detCard._toast = { text: "Gemt", undoId: "", tone: "ok" };
+  detCard._richLoading = true;
+  detCard._richFetchedKey = "auto::t1";
+  detCard.disconnectedCallback();
+  assert.strictEqual(detCard._refreshing, false, "disconnectedCallback must reset _refreshing");
+  assert.strictEqual(detCard._copiedBox, "", "disconnectedCallback must reset _copiedBox");
+  assert.strictEqual(detCard._toast, null, "disconnectedCallback must reset _toast");
+  assert.strictEqual(detCard._richLoading, false, "disconnectedCallback must reset _richLoading");
+  assert.strictEqual(detCard._richFetchedKey, null, "disconnectedCallback must clear optimistic _richFetchedKey when interrupted mid-flight");
+
+  // 20d) _showToast is a no-op while detached
+  detCard._showToast("Should not appear", { tone: "error" });
+  assert.strictEqual(detCard._toast, null, "_showToast must ignore calls when detached");
+  assert.strictEqual(detCard._toastTimer, null, "_showToast must not schedule timers when detached");
+
+  // 20e) _maybeFetchRichData cache key includes husk_entity & setConfig clears stale demo drafts
+  let wsFetches = 0;
+  let rejectFetch = null;
+  const swCard = new CardClass();
+  swCard.setConfig({ layout: "standard", demo_children: 2 });
+  swCard._scannerOpen = true;
+  swCard._scannerStep = "review";
+  swCard._scannerDrafts = [{ include: true, title: "Demo seddel", date: "2026-12-19", type: "husk", child: "Freja" }];
+  swCard.shadowRoot.innerHTML = "";
+  swCard._render();
+  assert.ok(swCard.shadowRoot.innerHTML.includes('aria-label="Titel for punkt 1"'), "Draft title input must have aria-label");
+  assert.ok(swCard.shadowRoot.innerHTML.includes('aria-label="Dato for punkt 1"'), "Draft date input must have aria-label");
+  assert.ok(swCard.shadowRoot.innerHTML.includes('aria-label="Type for punkt 1"'), "Draft type select must have aria-label");
+  assert.ok(swCard.shadowRoot.innerHTML.includes('aria-label="Barn for punkt 1"'), "Draft child select must have aria-label");
+
+  swCard.hass = {
+    states: {
+      "sensor.husk_a": { state: "1", attributes: { updated: "2026-12-19T12:00:00", items: [] } },
+      "sensor.husk_b": { state: "1", attributes: { updated: "2026-12-19T12:00:00", items: [] } },
+    },
+    callWS: () => {
+      wsFetches += 1;
+      return new Promise((_res, rej) => { rejectFetch = rej; });
+    },
+  };
+  swCard.setConfig({ layout: "standard", demo_children: 0, husk_entity: "sensor.husk_a" });
+  assert.strictEqual(swCard._scannerOpen, false, "Switching demo->live must close scanner modal");
+  assert.strictEqual(swCard._scannerDrafts.length, 0, "Switching demo->live must clear stale demo OCR drafts");
+  assert.strictEqual(wsFetches, 1, "Switching demo->live must immediately fetch rich data");
+  assert.ok(String(swCard._richFetchedKey).startsWith("sensor.husk_a::"), "Rich cache key must include husk_entity");
+
+  swCard.setConfig({ layout: "standard", demo_children: 0, husk_entity: "sensor.husk_b" });
+  assert.strictEqual(wsFetches, 2, "Switching husk_entity with identical updated timestamp must refetch rich data");
+  assert.ok(String(swCard._richFetchedKey).startsWith("sensor.husk_b::"), "Rich cache key must update to new husk_entity");
+
+  // Detached scheduleRetry guard: rejecting old fetch after detach must not schedule retry timer
+  swCard.disconnectedCallback();
+  const prevRetryCount = swCard._richRetryCount;
+  rejectFetch(new Error("late failure"));
+  await new Promise((r) => setTimeout(r, 10));
+  assert.strictEqual(swCard._richRetryCount, prevRetryCount, "Detached scheduleRetry must not mutate _richRetryCount");
+  assert.strictEqual(swCard._richRetryTimer, null, "Detached scheduleRetry must not arm timer");
+}
+
 console.log("PASS: test_card_render.mjs (v0.6.0 Papir & Ler redesign, Hero highlights, live sync-clock, source_unavailable & engine_degraded & 0-entity banners, WS retry + disconnectedCallback, Danish æ/ø/å + Ida/Frida To-Do boundary, safeSmsHref hardening, daycare-only mode + compact sleep chip, Scan seddel mobilepay/rsvp/warning + sole child, collapsed _bmOpen default, feedback-link rel/URL, Ugens radar, dark/light mode, posts opt-in hint, WS hydration, Ugeplan + Tap-to-Source, Man-Fre schedule, birthdays/meetings, search, dismiss/undo, XSS & auto-height checks passed)");

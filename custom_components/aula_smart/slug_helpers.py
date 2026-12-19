@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ipaddress
 import re
 from typing import Any
 import unicodedata
@@ -15,6 +16,20 @@ from .const import (
 )
 
 _VALID_HOST_RE = re.compile(r"^[a-z0-9._:-]+$", re.IGNORECASE)
+_SAFE_SMS_HREF_RE = re.compile(
+    r"^sms:\+?[0-9]{4,16}(?:[?&]body=[^<>\r\n]{0,160})?$",
+    re.IGNORECASE,
+)
+
+
+def sanitize_sms_href(raw: Any) -> str | None:
+    """Allow only safe sms: RSVP URIs matching the frontend card allowlist."""
+    if not isinstance(raw, str):
+        return None
+    text = raw.strip()
+    if not text or len(text) > 200:
+        return None
+    return text if _SAFE_SMS_HREF_RE.fullmatch(text) else None
 
 _PRIMARY_FOLD = str.maketrans({
     "æ": "ae",
@@ -180,6 +195,18 @@ def validate_engine_url(raw: Any) -> str | None:
     host = (parsed.hostname or "").strip().lower()
     if not host or not _VALID_HOST_RE.fullmatch(host):
         return None
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        ip = None
+    if ip is not None:
+        effective = (
+            ip.ipv4_mapped
+            if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None
+            else ip
+        )
+        if effective.is_link_local or effective.is_multicast or effective.is_unspecified:
+            return None
     if port is not None and not (1 <= port <= 65535):
         return None
     netloc = f"[{host}]" if ":" in host else host

@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import binascii
 import logging
+import time
 from typing import Any
 
 import voluptuous as vol
@@ -19,10 +21,14 @@ from .coordinator import AulaSmartCoordinator
 from .diagnostics import sanitize_last_error
 from .engine_client import EngineConnectionError
 from .rich_data import async_collect_rich_data
+from .slug_helpers import sanitize_sms_href
 
 _LOGGER = logging.getLogger(__name__)
 _WS_REGISTERED_KEY = f"{DOMAIN}_ws_registered"
+_UPLOAD_SEMAPHORES_KEY = f"{DOMAIN}_upload_semaphores"
+_UPLOAD_COOLDOWN_KEY = f"{DOMAIN}_upload_last_ts"
 MAX_UPLOAD_BASE64_BYTES = 10 * 1024 * 1024  # 10 MB base64 ceiling
+UPLOAD_COOLDOWN_SECONDS = 2.0
 
 
 def _resolve_coordinator(hass: HomeAssistant, entry_id: str | None = None) -> AulaSmartCoordinator | None:
@@ -63,7 +69,7 @@ def _draft_action_view(action: dict[str, Any]) -> dict[str, Any]:
         "rsvp_phone": _clean_attr_str(action.get("rsvpPhone"), 40),
         "mobilepay_box": _clean_attr_str(action.get("mobilePayBox"), 40),
         "amount_dkk": action.get("amountDkk"),
-        "sms_rsvp_href": _clean_attr_str(action.get("smsRsvpHref"), 200),
+        "sms_rsvp_href": sanitize_sms_href(action.get("smsRsvpHref")),
         "quote": str(action.get("quote") or "")[:200],
     }
 
@@ -114,30 +120,57 @@ async def ws_parse_upload(
     if len(raw_b64) > MAX_UPLOAD_BASE64_BYTES:
         connection.send_error(msg["id"], "payload_too_large", "Uploaded file exceeds the 10 MB limit.")
         return
-    try:
-        validated_b64 = await hass.async_add_executor_job(_validate_base64_nonempty, raw_b64)
-    except (binascii.Error, ValueError):
-        connection.send_error(msg["id"], "invalid_base64", "Invalid base64 upload content.")
-        return
-    if not validated_b64:
-        connection.send_error(msg["id"], "empty_file", "Uploaded file is empty.")
-        return
-    try:
-        result = await coordinator.client.async_parse_document(
-            filename=(str(msg["filename"]).strip() or "upload")[:120],
-            mime_type=(str(msg["mime_type"]).strip() or "application/octet-stream")[:100],
-            content_base64=validated_b64,
-            today=dt_util.now().date().isoformat(),
-            child=_clean_attr_str(msg.get("child"), 80),
-            subject_hint=_clean_attr_str(msg.get("title"), 140),
-        )
-    except EngineConnectionError as err:
-        reason = sanitize_last_error(err) or "engine_error"
-        _LOGGER.warning("Local engine error during upload parse: %s", reason)
+
+    entry_key = getattr(getattr(coordinator, "entry", None), "entry_id", "__default__")
+    sem_map: dict[str, asyncio.Semaphore] = hass.data.setdefault(_UPLOAD_SEMAPHORES_KEY, {})
+    sem = sem_map.setdefault(entry_key, asyncio.Semaphore(1))
+    if sem.locked():
         connection.send_error(
-            msg["id"], "engine_error", f"Aula Local Engine unavailable ({reason})."
+            msg["id"],
+            "upload_in_progress",
+            "Another document upload is already being processed. Please wait.",
         )
         return
+
+    user_id = str(getattr(getattr(connection, "user", None), "id", None) or "__default__")
+    cooldown_key = f"{entry_key}:{user_id}"
+    last_ts_map: dict[str, float] = hass.data.setdefault(_UPLOAD_COOLDOWN_KEY, {})
+    now = time.monotonic()
+    last_ts = last_ts_map.get(cooldown_key)
+    if last_ts is not None and (now - last_ts) < UPLOAD_COOLDOWN_SECONDS:
+        connection.send_error(
+            msg["id"],
+            "rate_limited",
+            "Please wait a moment before uploading another document.",
+        )
+        return
+
+    async with sem:
+        try:
+            validated_b64 = await hass.async_add_executor_job(_validate_base64_nonempty, raw_b64)
+        except (binascii.Error, ValueError):
+            connection.send_error(msg["id"], "invalid_base64", "Invalid base64 upload content.")
+            return
+        if not validated_b64:
+            connection.send_error(msg["id"], "empty_file", "Uploaded file is empty.")
+            return
+        last_ts_map[cooldown_key] = time.monotonic()
+        try:
+            result = await coordinator.client.async_parse_document(
+                filename=(str(msg["filename"]).strip() or "upload")[:120],
+                mime_type=(str(msg["mime_type"]).strip() or "application/octet-stream")[:100],
+                content_base64=validated_b64,
+                today=dt_util.now().date().isoformat(),
+                child=_clean_attr_str(msg.get("child"), 80),
+                subject_hint=_clean_attr_str(msg.get("title"), 140),
+            )
+        except EngineConnectionError as err:
+            reason = sanitize_last_error(err) or "engine_error"
+            _LOGGER.warning("Local engine error during upload parse: %s", reason)
+            connection.send_error(
+                msg["id"], "engine_error", f"Aula Local Engine unavailable ({reason})."
+            )
+            return
     draft_actions = [_draft_action_view(a) for a in (result.get("actions") or [])[:MAX_DRAFT_ITEMS] if isinstance(a, dict)]
     connection.send_result(msg["id"], {"ok": True, "extraction": result.get("extraction") or {}, "draft_actions": draft_actions})
 
@@ -187,7 +220,11 @@ async def ws_save_draft(
 async def ws_dismiss_action(
     hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
 ) -> None:
-    """Dismiss or restore an extracted action ID persistently."""
+    """Dismiss or restore an extracted action ID persistently.
+
+    Intentionally available to non-admin authenticated household users/tablets
+    (matching ws_parse_upload and ws_save_draft).
+    """
     coordinator = _resolve_coordinator(hass, msg.get("entry_id"))
     if coordinator is None:
         connection.send_error(msg["id"], "not_configured", "Aula Smart (Local) is not configured.")
@@ -202,6 +239,18 @@ async def ws_dismiss_action(
         return
     await coordinator.async_set_dismissed(action_id, bool(msg["dismissed"]))
     connection.send_result(msg["id"], {"ok": True, "dismissed_count": len(coordinator.dismissed_ids)})
+
+
+def clear_upload_throttle(hass: HomeAssistant, entry_id: str) -> None:
+    """Drop per-entry OCR semaphore and cooldown timestamps on unload/removal."""
+    sem_map = hass.data.get(_UPLOAD_SEMAPHORES_KEY)
+    if isinstance(sem_map, dict):
+        sem_map.pop(entry_id, None)
+    last_ts_map = hass.data.get(_UPLOAD_COOLDOWN_KEY)
+    if isinstance(last_ts_map, dict):
+        prefix = f"{entry_id}:"
+        for key in [k for k in last_ts_map if k.startswith(prefix)]:
+            last_ts_map.pop(key, None)
 
 
 def async_register_websocket_commands(hass: HomeAssistant) -> None:

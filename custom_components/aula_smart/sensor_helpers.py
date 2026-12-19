@@ -12,6 +12,7 @@ from homeassistant.util import dt as dt_util
 
 from .aula_collector import format_picked_up_short
 from .const import DOMAIN, MAX_SENSOR_ATTR_BYTES, VERSION
+from .slug_helpers import sanitize_sms_href
 
 _DANISH_WEEKDAYS = ("Mandag", "Tirsdag", "Onsdag", "Torsdag", "Fredag", "Lørdag", "Søndag")
 _ITEM_LIST_KEYS = ("items", "today_items", "tomorrow_items", "active_day_items", "active_items")
@@ -127,7 +128,7 @@ def compact_item(action: dict[str, Any], completed_ids: dict[str, str]) -> dict[
         "rsvp_phone": action.get("rsvpPhone"),
         "mobilepay_box": action.get("mobilePayBox"),
         "amount_dkk": action.get("amountDkk"),
-        "sms_rsvp_href": action.get("smsRsvpHref"),
+        "sms_rsvp_href": sanitize_sms_href(action.get("smsRsvpHref")),
         "quote": str(action.get("quote") or "")[:200],
         "source": action.get("source") or "prose",
         "completed": aid in completed_ids,

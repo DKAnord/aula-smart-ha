@@ -224,19 +224,50 @@ def _inspect_structure(structure: Any) -> dict[str, dict[str, Any]]:
 
 
 def _infer_field_type(validator: Any) -> str:
-    """Infer a coarse JSON type name from a Voluptuous/HA selector validator."""
+    """Infer a coarse JSON type name from a Voluptuous/Probatio/HA selector validator."""
     if validator is bool:
         return "boolean"
     if validator in (int, float):
         return "number"
     if validator is list or isinstance(validator, list):
         return "array"
+    # Unwrap probatio.All / voluptuous.All composites
+    sub_validators = getattr(validator, "validators", None)
+    if isinstance(sub_validators, (list, tuple)):
+        for sub in sub_validators:
+            sub_type = _infer_field_type(sub)
+            if sub_type != "string":
+                return sub_type
+    # Home Assistant selector.Selector instances (HA 2025.8+/2026.x probatio.Schema)
+    selector_type = getattr(validator, "selector_type", None)
+    if isinstance(selector_type, str):
+        config = getattr(validator, "config", None)
+        config_dict = config if isinstance(config, dict) else {}
+        if selector_type == "boolean":
+            return "boolean"
+        if selector_type == "number":
+            return "number"
+        if selector_type == "select":
+            return "array" if config_dict.get("multiple") else "string"
+        if selector_type == "object":
+            return "array" if config_dict.get("multiple") else "object"
+        if config_dict.get("multiple"):
+            return "array"
+        return "string"
     if isinstance(validator, dict):
         if "boolean" in validator:
             return "boolean"
         if "number" in validator:
             return "number"
+        if (
+            "select" in validator
+            and isinstance(validator["select"], dict)
+            and validator["select"].get("multiple")
+        ):
+            return "array"
         if "object" in validator:
+            if isinstance(validator["object"], dict) and validator["object"].get("multiple"):
+                return "array"
             return "object"
     return "string"
 
@@ -649,7 +680,7 @@ class AulaLocalAITaskEntity(
             reason = sanitize_last_error(err) or "engine_error"
             raise HomeAssistantError(
                 f"Aula Local Engine utilgængelig ({reason})"
-            ) from err
+            ) from None
 
         structure = getattr(task, "structure", None)
         if structure is None:

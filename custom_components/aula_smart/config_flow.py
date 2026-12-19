@@ -267,20 +267,17 @@ class AulaSmartConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         config_entry: config_entries.ConfigEntry,
     ) -> AulaSmartOptionsFlow:
         """Return options flow handler."""
-        return AulaSmartOptionsFlow(config_entry)
+        return AulaSmartOptionsFlow()
 
 
 class AulaSmartOptionsFlow(config_entries.OptionsFlow):
     """Runtime options flow for Aula Smart (Local)."""
 
-    def __init__(self, config_entry: config_entries.ConfigEntry | None = None) -> None:
-        self._entry = config_entry
-
     async def async_step_init(
         self, user_input: dict[str, Any] | None = None
     ) -> FlowResult:
         """Manage options in UI."""
-        entry = self._entry if self._entry is not None else self.config_entry
+        entry = self.config_entry
         if user_input is not None:
             cleaned = {
                 CONF_EVENING_FLIP_HOUR: int(
