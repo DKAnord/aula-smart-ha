@@ -5,8 +5,15 @@ from __future__ import annotations
 import base64
 from dataclasses import dataclass
 from typing import Any
+from urllib.parse import urlsplit
 
 import aiohttp
+
+
+def _safe_endpoint_label(path: str) -> str:
+    """Return path component only (no query/fragment/host) for safe error messages."""
+    clean = urlsplit(path).path or "/"
+    return clean[:80]
 
 
 class EngineConnectionError(Exception):
@@ -71,9 +78,7 @@ class AulaLocalEngineClient:
         """Run full cross-source reconciliation via POST /v1/reconcile."""
         data = await self._request("POST", "/v1/reconcile", json_body=payload)
         if not isinstance(data, dict) or not data.get("ok"):
-            raise EngineConnectionError(
-                f"Engine reconcile failed: {data.get('error') if isinstance(data, dict) else data}"
-            )
+            raise EngineConnectionError("Engine reconcile failed")
         return data
 
     async def async_parse_text(self, payload: dict[str, Any]) -> dict[str, Any]:
@@ -134,6 +139,7 @@ class AulaLocalEngineClient:
         timeout_seconds: float | None = None,
     ) -> Any:
         url = f"{self._base_url}{path}"
+        safe_path = _safe_endpoint_label(path)
         timeout = (
             aiohttp.ClientTimeout(total=timeout_seconds)
             if timeout_seconds is not None
@@ -143,15 +149,22 @@ class AulaLocalEngineClient:
             async with self._session.request(
                 method, url, json=json_body, timeout=timeout, allow_redirects=False
             ) as resp:
-                text = await resp.text()
                 if 300 <= resp.status < 400:
                     raise EngineConnectionError(
-                        f"HTTP {resp.status} redirect blocked from {url}"
+                        f"HTTP {resp.status} redirect blocked from {safe_path}"
                     )
                 if resp.status >= 400:
                     raise EngineConnectionError(
-                        f"HTTP {resp.status} from {url}: {text[:200]}"
+                        f"HTTP {resp.status} from {safe_path}"
                     )
                 return await resp.json(content_type=None)
         except (aiohttp.ClientError, TimeoutError, ValueError) as err:
-            raise EngineConnectionError(f"Failed calling {url}: {err}") from err
+            err_name = type(err).__name__
+            verb = (
+                "Timeout"
+                if isinstance(err, TimeoutError) or "timeout" in err_name.lower()
+                else "Failed"
+            )
+            raise EngineConnectionError(
+                f"{verb} calling {safe_path} ({err_name})"
+            ) from None

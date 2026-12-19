@@ -4845,6 +4845,208 @@ class TestDaycareMultiChildAndFeedbackFlow(unittest.TestCase):
                 asyncio.run(svc_hass.services.registered[(const_mod.DOMAIN, "parse_media")](SimpleNamespace(data={"file_path": "/media/a.pdf"})))
         self.assertIsNone(pm_ctx.exception.__cause__)
 
+    def test_privacy_redteam_ssrf_sms_engine_chain_and_diagnostics(self) -> None:
+        """Regression tests for Harness2 privacy-pii-redteam findings (100% synthetic)."""
+        from types import SimpleNamespace
+        import aiohttp
+        from homeassistant.config_entries import ConfigEntry
+
+        slug_mod = _load_submodule("slug_helpers")
+        engine_mod = _load_submodule("engine_client")
+        diag_mod = _load_submodule("diagnostics")
+
+        # 1) validate_engine_url blocks C0/DEL control chars, trailing dots, and non-canonical IPv4/IPv6
+        for bad_url in (
+            "http://aula-local-engine:8787/\x00evil",
+            "http://aula-local-engine:8787/\x1b[31m",
+            "http://aula-local-engine:8787/\x7f",
+            "http://aula-local-engine:8787/\x0b",
+            "http://169.254.169.254./latest/meta-data",
+            "http://127.0.0.1.:8787",
+            "http://aula-local-engine.:8787",
+            "http://.aula-local-engine:8787",
+            "http://a..b:8787",
+            "http://0177.0.0.1:8787",
+            "http://0251.0376.0251.0376/latest/meta-data",
+            "http://0x7f.0.0.1:8787",
+            "http://0xa9.0xfe.0xa9.0xfe/latest/meta-data",
+            "http://2130706433:8787",
+            "http://2852039166/latest/meta-data",
+            "http://127.1:8787",
+            "http://127.0.1:8787",
+            "http://0/latest/meta-data",
+            "http://0.0.0.1:8787",
+            "http://08.0.0.1:8787",
+            "http://[2002:a9fe:a9fe::]:8787",
+            "http://[::ffff:0.0.0.0]:8787",
+            "http://[::ffff:0177.0.0.1]:8787",
+        ):
+            self.assertIsNone(slug_mod.validate_engine_url(bad_url), bad_url)
+
+        for ok_url in (
+            "http://127.0.0.1:8787",
+            "http://10.0.0.5:8787",
+            "http://[::1]:8787",
+            "http://[::ffff:127.0.0.1]:8787",
+            "http://aula-local-engine:8787",
+            "http://77e7bd71-aula-local-engine:8787",
+            "https://engine.example.invalid:8787/sub",
+        ):
+            self.assertEqual(slug_mod.validate_engine_url(ok_url), ok_url, ok_url)
+        self.assertEqual(
+            slug_mod.validate_engine_url("  http://127.0.0.1:8787/  "),
+            "http://127.0.0.1:8787",
+        )
+
+        # 2) sanitize_sms_href rejects raw/encoded control chars and extra query parameters
+        for bad_sms in (
+            "sms:+4520304050?body=Ja\x00Evil",
+            "sms:+4520304050?body=Ja\x07Evil",
+            "sms:+4520304050?body=Ja\x1bEvil",
+            "sms:+4520304050?body=Ja\x7fEvil",
+            "sms:+4520304050\x0b",
+            "sms:+4520304050?body=Ja%0d%0aEvil",
+            "sms:+4520304050?body=Ja%00Evil",
+            "sms:+4520304050?body=Ja&foo=bar",
+            "sms:+4520304050?body=Ja&amp;foo=bar",
+        ):
+            self.assertIsNone(slug_mod.sanitize_sms_href(bad_sms), repr(bad_sms))
+        for ok_sms in (
+            "sms:12345678",
+            "sms:+4520304050?body=Ja%20tak",
+            "sms:+4520304050?body=Kommer",
+        ):
+            self.assertEqual(slug_mod.sanitize_sms_href(ok_sms), ok_sms, ok_sms)
+
+        # 3) engine_client severs __cause__ (from None) and redacts URL/query/body
+        class _ErrSession:
+            def request(self, _method, url, **_kwargs):
+                raise aiohttp.ClientError(f"boom calling {url}")
+
+        class _BadStatusResp:
+            def __init__(self, status, body):
+                self.status = status
+                self._body = body
+
+            async def text(self):
+                return self._body
+
+            async def json(self, content_type=None):
+                return {"ok": False, "error": "secret_body_tok"}
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *_a):
+                return False
+
+        class _TimeoutSession:
+            def request(self, _method, url, **_kwargs):
+                raise TimeoutError(f"timed out calling {url}")
+
+        err_client = engine_mod.AulaLocalEngineClient(
+            _ErrSession(), "http://engine.example.invalid:8787?token=aula_secret_xyz"
+        )
+        with self.assertRaises(engine_mod.EngineConnectionError) as exc_ctx:
+            asyncio.run(err_client._request("GET", "/health?api_key=synth_key_999"))
+        exc = exc_ctx.exception
+        self.assertIsNone(exc.__cause__)
+        self.assertTrue(exc.__suppress_context__)
+        self.assertNotIn("aula_secret_xyz", str(exc))
+        self.assertNotIn("synth_key_999", str(exc))
+        self.assertNotIn("engine.example.invalid", str(exc))
+        self.assertEqual(diag_mod.sanitize_last_error(exc), "connection_error")
+
+        timeout_client = engine_mod.AulaLocalEngineClient(
+            _TimeoutSession(), "http://engine.example.invalid:8787?token=timeout_secret"
+        )
+        with self.assertRaises(engine_mod.EngineConnectionError) as to_ctx:
+            asyncio.run(timeout_client.async_health())
+        self.assertIsNone(to_ctx.exception.__cause__)
+        self.assertNotIn("timeout_secret", str(to_ctx.exception))
+        self.assertEqual(diag_mod.sanitize_last_error(to_ctx.exception), "timeout")
+
+        status_client = engine_mod.AulaLocalEngineClient(
+            SimpleNamespace(request=lambda *_a, **_kw: _BadStatusResp(500, "CPR 010190-0001")),
+            "http://engine.example.invalid:8787",
+        )
+        with self.assertRaises(engine_mod.EngineConnectionError) as st_ctx:
+            asyncio.run(status_client.async_health())
+        self.assertNotIn("010190-0001", str(st_ctx.exception))
+        self.assertNotIn("engine.example.invalid", str(st_ctx.exception))
+        self.assertEqual(diag_mod.sanitize_last_error(st_ctx.exception), "http_500")
+
+        reconcile_client = engine_mod.AulaLocalEngineClient(
+            SimpleNamespace(request=lambda *_a, **_kw: _BadStatusResp(200, "")),
+            "http://engine.example.invalid:8787",
+        )
+        with self.assertRaises(engine_mod.EngineConnectionError) as rec_ctx:
+            asyncio.run(reconcile_client.async_reconcile({"ok": True}))
+        self.assertNotIn("secret_body_tok", str(rec_ctx.exception))
+
+        # 4) diagnostics allowlists institution_types, parser_version, enabled_gear_rules + case-insensitive TO_REDACT
+        entry = ConfigEntry(
+            "e_priv",
+            data={"children": []},
+            options={
+                "evening_flip_hour": 16,
+                "scan_interval_minutes": 30,
+                "enable_posts_messages": False,
+                "use_onnx_gate": False,
+                "enabled_gear_rules": ["idraet", "regntøj", "skovvej_12", "idraet"],
+            },
+        )
+        coord = SimpleNamespace(
+            children_cfg=[
+                {"name": "Barn", "sensor_entity_id": "sensor.barn", "institution_type": "Skovvej 12 / 010190-0001"},
+                {"name": "Barn2", "sensor_entity_id": "sensor.barn2", "institution_type": "kindergarten"},
+                {"name": "Barn3", "sensor_entity_id": "sensor.barn3", "institution_type": "nursery"},
+            ],
+            completed_ids={},
+            data={
+                "parserVersion": "0.3.3; secret=sk_test_fake_123 soren@eksempel.invalid",
+                "elapsedMs": 15,
+                "last_error": "Failed calling http://engine.example.invalid?tok=secret_tok",
+                "actions": [],
+                "husk": [],
+                "parentTasks": [],
+                "postSummaries": [],
+            },
+        )
+        diag = asyncio.run(
+            diag_mod.async_get_config_entry_diagnostics(
+                SimpleNamespace(data={"aula_smart": {"e_priv": coord}}), entry
+            )
+        )
+        self.assertEqual(diag["children_summary"]["institution_types"], ["unknown", "kindergarten", "nursery"])
+        self.assertEqual(diag["engine_status"]["parser_version"], "unknown")
+        self.assertEqual(diag["options"]["enabled_gear_rules"], ["idraet"])
+        self.assertEqual(diag["engine_status"]["last_error"], "connection_error")
+        dumped = json.dumps(diag)
+        for leak in ("Skovvej 12", "010190-0001", "sk_test_fake_123", "soren@eksempel.invalid", "regntøj", "skovvej_12", "secret_tok"):
+            self.assertNotIn(leak, dumped)
+
+        # Valid semver parser_version preserved; overly long string rejected in O(1)
+        self.assertEqual(diag_mod._sanitize_parser_version("0.3.3-rc.1"), "0.3.3-rc.1")
+        self.assertEqual(diag_mod._sanitize_parser_version("1." + "0" * 6000), "unknown")
+        self.assertIsNone(diag_mod._sanitize_parser_version(None))
+
+        # Case-insensitive & tuple/set recursive redaction helper
+        red = diag_mod._redact_case_insensitive(
+            {
+                "accessToken": "tok_synth",
+                "API_KEY": "key_synth",
+                "nested": ({"Set-Cookie": "sess_synth"}, {"last_error": "connection_error"}),
+                "engineUrl": "http://engine.example.invalid",
+            }
+        )
+        red_str = json.dumps(red)
+        for leak in ("tok_synth", "key_synth", "sess_synth", "engine.example.invalid"):
+            self.assertNotIn(leak, red_str)
+        self.assertEqual(red["nested"][1]["last_error"], "connection_error")
+        self.assertIsInstance(red["nested"], tuple)
+        self.assertGreater(len(diag_mod.TO_REDACT), 20)
+
 
 if __name__ == "__main__":
     unittest.main()
