@@ -19,10 +19,13 @@ from .const import (
     CONF_CHILD_CALENDAR, CONF_CHILD_INSTITUTION_TYPE,
     CONF_CHILD_NAME, CONF_CHILD_SENSOR, MAX_LESSONS_PER_DAY,
 )
-from .slug_helpers import match_child_name, match_configured_child
+from .slug_helpers import match_child_name, match_configured_child, slugify_child
 
 _LOGGER = logging.getLogger(__name__)
 _EMPTY = frozenset({"", "n/a", "none", "null", "unknown", "unavailable", "not available"})
+_GENERIC_CAL_TOKENS = frozenset(
+    {"aula", "fodselsdag", "fodselsdage", "foedselsdag", "foedselsdage", "samtale", "samtaler", "kalender", "calendar"}
+)
 _STRIP_BLOCKS = re.compile(r"<(script|style|iframe|object|embed|noscript)\b[^>]*>.*?</\1>", re.I | re.S)
 _EVENT_ATTR = re.compile(r"""\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)""", re.I)
 _HTML_REPL = (
@@ -157,6 +160,16 @@ def _match_child(hint: str, configured: list[str], fallback: str = "") -> str:
     return match_child_name(hint, configured, fallback)
 
 
+def _safe_iso_date(raw: Any, fallback: date | None = None) -> date | None:
+    """Parse an ISO YYYY-MM-DD prefix safely, returning fallback on invalid dates."""
+    if not isinstance(raw, str) or len(raw) < 10:
+        return fallback
+    try:
+        return date.fromisoformat(raw[:10])
+    except ValueError:
+        return fallback
+
+
 def _infer_cal_child(eid: str, friendly: str, configured: list[str]) -> str:
     slug = eid.split(".")[-1]
     slug_part = slug.split("_", 1)[-1] if "_" in slug else slug
@@ -164,9 +177,17 @@ def _infer_cal_child(eid: str, friendly: str, configured: list[str]) -> str:
         return matched
     if friendly.strip() and (matched := match_configured_child(friendly, configured)) is not None:
         return matched
-    if slug_part:
-        return slug_part.capitalize()
-    return friendly.strip().split()[-1].capitalize() if friendly.strip() else ""
+    slug_tokens = [
+        tok for tok in slugify_child(slug).split("_")
+        if tok and tok not in _GENERIC_CAL_TOKENS
+    ]
+    if slug_tokens:
+        return " ".join(t.capitalize() for t in slug_tokens)
+    friendly_tokens = [
+        tok for tok in friendly.strip().split()
+        if (folded := slugify_child(tok)) and folded not in _GENERIC_CAL_TOKENS
+    ]
+    return friendly_tokens[-1].capitalize() if friendly_tokens else ""
 
 
 def _split_prefix(summary: str, default_child: str, configured: list[str]) -> tuple[str, str]:
@@ -209,8 +230,9 @@ async def _async_scan_calendars(
         cal_child = _infer_cal_child(st.entity_id, str((st.attributes or {}).get("friendly_name") or ""), configured)
         for ev in await _async_get_cal_events(hass, st.entity_id, start_dt, end_dt):
             ev_date, _ = _parse_event_dt(ev.get("start"))
-            if ev_date and str(ev.get("summary") or "").strip() and 0 <= (days := (date.fromisoformat(ev_date) - today_d).days) <= days_ahead:
-                rows.append((cal_child, ev, ev_date, days))
+            parsed_d = _safe_iso_date(ev_date)
+            if parsed_d is not None and str(ev.get("summary") or "").strip() and 0 <= (days := (parsed_d - today_d).days) <= days_ahead:
+                rows.append((cal_child, ev, parsed_d.isoformat(), days))
     return configured, rows
 
 
@@ -218,7 +240,7 @@ async def async_fetch_birthdays(
     hass: HomeAssistant, children_cfg: list[dict[str, Any]], now_local: datetime, days_ahead: int = 35
 ) -> list[dict[str, Any]]:
     """Auto-discover calendar.fodselsdage_* events for the next 35 days."""
-    configured, rows = await _async_scan_calendars(hass, ("fodselsdag", "fødselsdag"), children_cfg, now_local, days_ahead)
+    configured, rows = await _async_scan_calendars(hass, ("fodselsdag", "fødselsdag", "foedselsdag"), children_cfg, now_local, days_ahead)
     seen: set[tuple[str, str, str]] = set()
     out: list[dict[str, Any]] = []
     for cal_child, ev, ev_date, days in rows:
@@ -254,7 +276,7 @@ async def async_build_week_schedules(
     hass: HomeAssistant, children_cfg: list[dict[str, Any]], now_local: datetime, active_day_iso: str
 ) -> dict[str, list[dict[str, Any]]]:
     """Build cleaned Mon..Fri timetables per child for the active school week."""
-    active_d = date.fromisoformat(active_day_iso)
+    active_d = _safe_iso_date(active_day_iso, now_local.date()) or now_local.date()
     monday = active_d - timedelta(days=active_d.weekday())
     week_dates = [monday + timedelta(days=i) for i in range(5)]
     start_dt = datetime(monday.year, monday.month, monday.day, tzinfo=now_local.tzinfo)
@@ -290,14 +312,12 @@ async def async_build_week_schedules(
 
 async def async_collect_rich_data(hass: HomeAssistant, coordinator: Any) -> dict[str, Any]:
     """Assemble full rich WebSocket payload without touching HA Recorder state."""
-    from .sensor_helpers import format_active_day_label, get_active_date_iso
+    from .sensor_helpers import resolve_family_active_window
 
     now_local = dt_util.now()
     data = coordinator.data or {}
-    today_iso = str(data.get("today") or now_local.date().isoformat())
-    views = data.get("children_status") or data.get("children") or []
-    any_tom = any(bool(c.get("show_tomorrow") or c.get("showTomorrow")) for c in views if isinstance(c, dict))
-    active_day = get_active_date_iso(today_iso, any_tom)
+    today_iso, _, active_day, active_day_label, _ = resolve_family_active_window(data)
+    today_date = _safe_iso_date(today_iso, now_local.date()) or now_local.date()
     dismissed_map = getattr(coordinator, "dismissed_ids", {}) or {}
     dismissed_items = [
         {
@@ -313,8 +333,8 @@ async def async_collect_rich_data(hass: HomeAssistant, coordinator: Any) -> dict
     ]
     return {
         "today": today_iso, "active_day": active_day,
-        "active_day_label": format_active_day_label(today_iso, active_day),
-        "week_plans": build_week_plans(hass, coordinator.children_cfg, date.fromisoformat(today_iso)),
+        "active_day_label": active_day_label,
+        "week_plans": build_week_plans(hass, coordinator.children_cfg, today_date),
         "week_schedules": await async_build_week_schedules(hass, coordinator.children_cfg, now_local, active_day),
         "birthdays": await async_fetch_birthdays(hass, coordinator.children_cfg, now_local),
         "meetings": await async_fetch_meetings(hass, coordinator.children_cfg, now_local),

@@ -2111,6 +2111,125 @@ class TestV050RichDataAndWebSocket(unittest.TestCase):
         self.ws_mod.async_register_websocket_commands(hass)
         self.assertEqual(len(hass._ws_commands), 4)
 
+    def test_rich_data_shared_calendars_malformed_dates_and_active_day_parity(self) -> None:
+        class FakeState:
+            def __init__(self, entity_id: str, state: str, attributes: dict):
+                self.entity_id = entity_id
+                self.state = state
+                self.attributes = attributes
+
+        class FakeStates:
+            def __init__(self, items):
+                self._items = items
+
+            def async_all(self, domain=None):
+                return [s for s in self._items if not domain or s.entity_id.startswith(f"{domain}.")]
+
+            def get(self, eid):
+                return next((s for s in self._items if s.entity_id == eid), None)
+
+        class FakeServices:
+            async def async_call(self, domain, service, data, **_kw):
+                eid = data["entity_id"]
+                if eid == "calendar.aula_fodselsdage":
+                    return {
+                        eid: {
+                            "events": [
+                                {"summary": "Emil: 🎂 Noah (8)", "start": "2026-12-03"},
+                                {"summary": "🎂 Fælles ven (8)", "start": "2026-12-04"},
+                                {"summary": "🎂 Ugyldig dato", "start": "2026-02-30"},
+                            ]
+                        }
+                    }
+                if eid == "calendar.foedselsdage_emil":
+                    return {eid: {"events": [{"summary": "🎂 Maja (8)", "start": "2026-12-05"}]}}
+                if eid == "calendar.aula_fodselsdage_emma":
+                    return {eid: {"events": [{"summary": "🎂 Oskar (9)", "start": "2026-12-06"}]}}
+                if eid == "calendar.aula_samtaler":
+                    return {
+                        eid: {
+                            "events": [
+                                {"summary": "Emil: Skole-hjem samtale", "start": "2026-12-09T14:00:00+00:00"},
+                                {"summary": "Fælles samtale", "start": "2026-12-10T15:00:00+00:00"},
+                                {"summary": "Ugyldig samtale", "start": "2026-13-45"},
+                            ]
+                        }
+                    }
+                return {eid: {"events": []}}
+
+        class FakeHass:
+            states = FakeStates([
+                FakeState("calendar.aula_fodselsdage", "off", {"friendly_name": "Aula Fødselsdage"}),
+                FakeState("calendar.foedselsdage_emil", "off", {"friendly_name": "Fødselsdage Emil"}),
+                FakeState("calendar.aula_fodselsdage_emma", "off", {"friendly_name": "Aula Fødselsdage Emma"}),
+                FakeState("calendar.aula_samtaler", "off", {"friendly_name": "Aula Samtaler"}),
+            ])
+            services = FakeServices()
+
+        now_local = datetime(2026, 12, 1, 18, 0, tzinfo=ZoneInfo("Europe/Copenhagen"))
+        children_cfg = [{"name": "Emil", "sensor_entity_id": "sensor.nord_skole_emil"}]
+
+        # 1) Shared/generic calendars never emit "Fodselsdage"/"Samtaler" as fake child names;
+        #    unconfigured prefixed calendars strip generic tokens; foedselsdage_* is discovered;
+        #    malformed event dates are skipped cleanly.
+        bdays = asyncio.run(self.rich_data.async_fetch_birthdays(FakeHass(), children_cfg, now_local))
+        self.assertEqual(
+            bdays,
+            [
+                {"date": "2026-12-03", "name": "Noah (8)", "child": "Emil", "days_until": 2},
+                {"date": "2026-12-04", "name": "Fælles ven (8)", "child": "", "days_until": 3},
+                {"date": "2026-12-05", "name": "Maja (8)", "child": "Emil", "days_until": 4},
+                {"date": "2026-12-06", "name": "Oskar (9)", "child": "Emma", "days_until": 5},
+            ],
+        )
+
+        meetings = asyncio.run(self.rich_data.async_fetch_meetings(FakeHass(), children_cfg, now_local))
+        self.assertEqual(
+            meetings,
+            [
+                {
+                    "date": "2026-12-09",
+                    "start": "15:00",
+                    "end": None,
+                    "summary": "Skole-hjem samtale",
+                    "location": None,
+                    "child": "Emil",
+                    "days_until": 8,
+                },
+                {
+                    "date": "2026-12-10",
+                    "start": "16:00",
+                    "end": None,
+                    "summary": "Fælles samtale",
+                    "location": None,
+                    "child": "",
+                    "days_until": 9,
+                },
+            ],
+        )
+
+        # 2) async_collect_rich_data honors engine-provided activeDay/activeDayLabel (parity with sensors)
+        class FakeCoord:
+            def __init__(self):
+                self.children_cfg = children_cfg
+                self.dismissed_ids = {}
+                self.data = {
+                    "today": "2026-12-04",
+                    "activeDay": "2026-12-07",
+                    "activeDayLabel": "Mandag 7/12",
+                    "children": [{"name": "Emil", "showTomorrow": False}],
+                    "actions": [],
+                    "postSummaries": [],
+                }
+
+        rich = asyncio.run(self.rich_data.async_collect_rich_data(FakeHass(), FakeCoord()))
+        self.assertEqual(rich["active_day"], "2026-12-07")
+        self.assertEqual(rich["active_day_label"], "Mandag 7/12")
+
+        # 3) async_build_week_schedules falls back cleanly when active_day_iso is malformed
+        sched = asyncio.run(self.rich_data.async_build_week_schedules(FakeHass(), children_cfg, now_local, "invalid-date"))
+        self.assertEqual(sched, {})
+
 
 class TestLiveEngineClientEndToEnd(unittest.TestCase):
     def test_python_client_talks_live_to_aula_local_engine(self) -> None:
