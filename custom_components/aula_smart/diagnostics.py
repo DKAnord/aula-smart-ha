@@ -160,10 +160,14 @@ async def async_get_config_entry_diagnostics(
         entry.entry_id
     )
     data = (coordinator.data or {}) if coordinator else {}
+    opt_children = entry.options.get(CONF_CHILDREN)
+    fallback_children = (
+        opt_children if opt_children is not None else entry.data.get(CONF_CHILDREN)
+    )
     children = (
         coordinator.children_cfg
         if coordinator is not None and hasattr(coordinator, "children_cfg")
-        else (entry.options.get(CONF_CHILDREN) or entry.data.get(CONF_CHILDREN) or [])
+        else (fallback_children or [])
     )
     inst_types = [
         _sanitize_institution_type(c.get("institution_type", "school"))

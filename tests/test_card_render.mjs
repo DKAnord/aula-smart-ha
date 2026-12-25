@@ -1925,6 +1925,73 @@ for (const layout of layouts) {
   await new Promise((r) => setTimeout(r, 10));
   assert.strictEqual(swCard._richRetryCount, prevRetryCount, "Detached scheduleRetry must not mutate _richRetryCount");
   assert.strictEqual(swCard._richRetryTimer, null, "Detached scheduleRetry must not arm timer");
+
+  // 20f) _findTodoEntityId prioritizes todo.aula_smart_local_* / todo.aula_smart_* over unrelated household lists
+  //      and picks family *_pakkeliste instead of pakkeKeys[0] for shared (child === "") items
+  const prioCard = new CardClass();
+  prioCard.setConfig({ layout: "standard" });
+  prioCard.hass = {
+    states: {
+      "todo.ferie_pakkeliste": { state: "3", attributes: {} },
+      "todo.ferie_pakkeliste_emil": { state: "1", attributes: {} },
+      "todo.hus_foraeldreopgaver": { state: "2", attributes: {} },
+      "todo.aula_smart_pakkeliste": { state: "2", attributes: {} },
+      "todo.aula_smart_pakkeliste_emil": { state: "1", attributes: {} },
+      "todo.aula_smart_foraeldreopgaver": { state: "1", attributes: {} },
+      "todo.aula_smart_local_pakkeliste_emil": { state: "1", attributes: {} },
+      "todo.aula_smart_local_pakkeliste": { state: "2", attributes: {} },
+      "todo.aula_smart_local_foraeldreopgaver": { state: "1", attributes: {} },
+    },
+  };
+  assert.strictEqual(
+    prioCard._findTodoEntityId("", false),
+    "todo.aula_smart_local_pakkeliste",
+    "Shared item (child === '') must pick family todo.aula_smart_local_pakkeliste instead of pakkeKeys[0] or ferie_pakkeliste",
+  );
+  assert.strictEqual(
+    prioCard._findTodoEntityId("Emil", false),
+    "todo.aula_smart_local_pakkeliste_emil",
+    "Child item must prioritize todo.aula_smart_local_pakkeliste_emil over ferie/aula_smart",
+  );
+  assert.strictEqual(
+    prioCard._findTodoEntityId("Maja", false),
+    "todo.aula_smart_local_pakkeliste",
+    "Unmatched child must fall back to Aula family *_pakkeliste, never todo.ferie_pakkeliste",
+  );
+  assert.strictEqual(
+    prioCard._findTodoEntityId("", true),
+    "todo.aula_smart_local_foraeldreopgaver",
+    "Parent task must prioritize todo.aula_smart_local_foraeldreopgaver",
+  );
+
+  // Also test todo.aula_smart_* tier when todo.aula_smart_local_* is absent
+  prioCard.hass = {
+    states: {
+      "todo.ferie_pakkeliste": { state: "3", attributes: {} },
+      "todo.aula_smart_pakkeliste_emil": { state: "1", attributes: {} },
+      "todo.aula_smart_pakkeliste": { state: "2", attributes: {} },
+      "todo.aula_smart_foraeldreopgaver": { state: "1", attributes: {} },
+    },
+  };
+  assert.strictEqual(prioCard._findTodoEntityId("", false), "todo.aula_smart_pakkeliste");
+  assert.strictEqual(prioCard._findTodoEntityId("Emil", false), "todo.aula_smart_pakkeliste_emil");
+  assert.strictEqual(prioCard._findTodoEntityId("", true), "todo.aula_smart_foraeldreopgaver");
+
+  // Optional entry_id card config forwards entry_id to WS commands
+  const seenWs = [];
+  const multiCard = new CardClass();
+  multiCard.setConfig({ layout: "standard", entry_id: "entry_aula_2" });
+  multiCard.hass = {
+    states: {
+      "sensor.aula_smart_local_husk": { state: "0", attributes: { updated: "2026-12-25T08:00:00", items: [] } },
+    },
+    callWS: (msg) => {
+      seenWs.push(msg);
+      return Promise.resolve({ ok: true });
+    },
+  };
+  assert.strictEqual(seenWs.length, 1);
+  assert.strictEqual(seenWs[0].entry_id, "entry_aula_2");
 }
 
 console.log("PASS: test_card_render.mjs (v0.6.0 Papir & Ler redesign, Hero highlights, live sync-clock, source_unavailable & engine_degraded & 0-entity banners, WS retry + disconnectedCallback, Danish æ/ø/å + Ida/Frida To-Do boundary, safeSmsHref hardening, daycare-only mode + compact sleep chip, Scan seddel mobilepay/rsvp/warning + sole child, collapsed _bmOpen default, feedback-link rel/URL, Ugens radar, dark/light mode, posts opt-in hint, WS hydration, Ugeplan + Tap-to-Source, Man-Fre schedule, birthdays/meetings, search, dismiss/undo, XSS & auto-height checks passed)");

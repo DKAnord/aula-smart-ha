@@ -9,7 +9,7 @@ from typing import Any
 from .aula_collector import _clean_attr_str
 from .const import MAX_ACTION_ID_LENGTH, MAX_DISMISSED_IDS, MAX_DRAFT_ITEMS
 from .sensor_helpers import merge_children_status
-from .slug_helpers import sanitize_sms_href
+from .slug_helpers import validate_sms_href
 
 _PARENT_TYPES = frozenset({"betaling", "svarfrist", "samtale", "moede", "tilmelding"})
 
@@ -179,7 +179,7 @@ def normalize_confirmed_draft_items(
                 "rsvpPhone": _clean_attr_str(raw.get("rsvpPhone") or raw.get("rsvp_phone"), 40),
                 "mobilePayBox": _clean_attr_str(raw.get("mobilePayBox") or raw.get("mobilepay_box"), 40),
                 "amountDkk": parse_amount_dkk(amount_raw),
-                "smsRsvpHref": sanitize_sms_href(raw.get("smsRsvpHref") or raw.get("sms_rsvp_href")),
+                "smsRsvpHref": validate_sms_href(raw.get("smsRsvpHref") or raw.get("sms_rsvp_href")),
                 "quote": str(raw.get("quote") or fallback_title or item_title).strip()[:200],
                 "source": str(raw.get("source") or default_source).strip()[:32] or default_source,
                 "saved_at": today_iso,

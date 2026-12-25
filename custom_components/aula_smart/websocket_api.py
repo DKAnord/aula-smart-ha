@@ -21,7 +21,7 @@ from .coordinator import AulaSmartCoordinator
 from .diagnostics import sanitize_last_error
 from .engine_client import EngineConnectionError
 from .rich_data import async_collect_rich_data
-from .slug_helpers import sanitize_sms_href
+from .slug_helpers import validate_sms_href
 
 _LOGGER = logging.getLogger(__name__)
 _WS_REGISTERED_KEY = f"{DOMAIN}_ws_registered"
@@ -69,7 +69,7 @@ def _draft_action_view(action: dict[str, Any]) -> dict[str, Any]:
         "rsvp_phone": _clean_attr_str(action.get("rsvpPhone"), 40),
         "mobilepay_box": _clean_attr_str(action.get("mobilePayBox"), 40),
         "amount_dkk": action.get("amountDkk"),
-        "sms_rsvp_href": sanitize_sms_href(action.get("smsRsvpHref")),
+        "sms_rsvp_href": validate_sms_href(action.get("smsRsvpHref") or action.get("sms_rsvp_href")),
         "quote": str(action.get("quote") or "")[:200],
     }
 

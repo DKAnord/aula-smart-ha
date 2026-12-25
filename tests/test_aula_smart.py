@@ -5166,6 +5166,90 @@ class TestDaycareMultiChildAndFeedbackFlow(unittest.TestCase):
         self.assertIsInstance(red["nested"], tuple)
         self.assertGreater(len(diag_mod.TO_REDACT), 20)
 
+    def test_validate_sms_href_and_interval_containment_lesson_consolidation(self) -> None:
+        """Verify strict sms: scheme validation across helpers/WS and interval containment overlay suppression."""
+        slug_mod = _load_submodule("slug_helpers")
+        storage_h = _load_submodule("storage_helpers")
+        sensor_h = _load_submodule("sensor_helpers")
+        ws_mod = _load_submodule("websocket_api")
+        collector = _load_submodule("aula_collector")
+
+        for bad_href in (
+            "javascript:alert(1)",
+            "JAVASCRIPT:alert(1)",
+            "data:text/html,<script>alert(1)</script>",
+            "vbscript:msgbox(1)",
+            "https://example.invalid/rsvp",
+            "http://example.invalid/rsvp",
+            "sms://12345678",
+            "sms:+4512345678?body=<script>",
+        ):
+            self.assertIsNone(slug_mod.validate_sms_href(bad_href), bad_href)
+            draft = storage_h.normalize_confirmed_draft_items(
+                [{"title": "Fødselsdag", "sms_rsvp_href": bad_href}],
+                today_iso="2026-12-25",
+            )[0]
+            self.assertIsNone(draft["smsRsvpHref"], bad_href)
+            self.assertIsNone(
+                ws_mod._draft_action_view({"id": "a1", "title": "Fødselsdag", "sms_rsvp_href": bad_href})[
+                    "sms_rsvp_href"
+                ],
+                bad_href,
+            )
+            self.assertIsNone(
+                sensor_h.compact_item({"id": "a1", "title": "Fødselsdag", "sms_rsvp_href": bad_href}, {})[
+                    "sms_rsvp_href"
+                ],
+                bad_href,
+            )
+
+        valid_sms = "sms:+4512345678?body=Ja%20tak"
+        self.assertEqual(slug_mod.validate_sms_href(valid_sms), valid_sms)
+        self.assertEqual(
+            storage_h.normalize_confirmed_draft_items(
+                [{"title": "Fødselsdag", "sms_rsvp_href": valid_sms}],
+                today_iso="2026-12-25",
+            )[0]["smsRsvpHref"],
+            valid_sms,
+        )
+        self.assertEqual(
+            ws_mod._draft_action_view({"id": "a1", "title": "Fødselsdag", "sms_rsvp_href": valid_sms})[
+                "sms_rsvp_href"
+            ],
+            valid_sms,
+        )
+        self.assertEqual(
+            sensor_h.compact_item({"id": "a1", "title": "Fødselsdag", "sms_rsvp_href": valid_sms}, {})[
+                "sms_rsvp_href"
+            ],
+            valid_sms,
+        )
+
+        # Mid-block co-teacher overlays (PÆD / Støt / TIMA) inside a double lesson or coalesced main blocks
+        consolidated = collector._consolidate_day_lessons(
+            [
+                {"subject": "Dansk", "start": "08:00", "end": "09:30", "note": "Lokale 4"},
+                {"subject": "PÆD", "start": "08:45", "end": "09:30", "note": "Lokale 4"},
+                {"subject": "Idræt", "start": "09:45", "end": "10:30", "note": "Hal 1"},
+                {"subject": "Idræt", "start": "10:30", "end": "11:15", "note": "Hal 1"},
+                {"subject": "TIMA", "start": "10:00", "end": "10:45", "note": "Hal 1"},
+                {"subject": "Matematik", "start": "11:30", "end": "12:15", "note": None},
+                {"subject": "Engelsk", "start": "12:15", "end": "13:00", "note": None},
+                {"subject": "Støt", "start": "11:30", "end": "13:00", "note": None},
+                {"subject": "Støt", "start": "13:15", "end": "14:00", "note": "Grupperum"},
+            ]
+        )
+        self.assertEqual(
+            consolidated,
+            [
+                {"subject": "Dansk", "start": "08:00", "end": "09:30", "note": "Lokale 4"},
+                {"subject": "Idræt", "start": "09:45", "end": "11:15", "note": "Hal 1"},
+                {"subject": "Matematik", "start": "11:30", "end": "12:15", "note": None},
+                {"subject": "Engelsk", "start": "12:15", "end": "13:00", "note": None},
+                {"subject": "Støt", "start": "13:15", "end": "14:00", "note": "Grupperum"},
+            ],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

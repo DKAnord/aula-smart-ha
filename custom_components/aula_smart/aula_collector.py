@@ -127,12 +127,57 @@ def _is_overlay_subject(subject: str) -> bool:
     return subject.rstrip(".").lower() in _OVERLAY_SUBJECTS
 
 
+def _hhmm_to_min(hhmm: Any) -> int | None:
+    """Parse HH:MM into minutes since midnight, or None when absent/invalid."""
+    if not isinstance(hhmm, str) or ":" not in hhmm:
+        return None
+    h_s, m_s = hhmm.strip().split(":", 1)
+    if not (h_s.isdigit() and m_s.isdigit()):
+        return None
+    h, m = int(h_s), int(m_s)
+    return h * 60 + m if 0 <= h <= 23 and 0 <= m <= 59 else None
+
+
+def _coalesce_main_intervals(raw_items: list[dict[str, Any]]) -> list[tuple[int, int]]:
+    """Return sorted, merged [start_min, end_min] intervals occupied by non-overlay lessons."""
+    spans = sorted(
+        (s, e)
+        for i in raw_items
+        if not _is_overlay_subject(i["subject"])
+        and (s := _hhmm_to_min(i.get("start"))) is not None
+        and (e := _hhmm_to_min(i.get("end"))) is not None
+        and e >= s
+    )
+    merged: list[tuple[int, int]] = []
+    for s, e in spans:
+        if merged and s <= merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], e))
+        else:
+            merged.append((s, e))
+    return merged
+
+
+def _is_suppressed_overlay(
+    item: dict[str, Any], main_starts: set[Any], main_spans: list[tuple[int, int]]
+) -> bool:
+    """Return True when a co-teacher overlay falls inside an occupied main lesson interval."""
+    if not _is_overlay_subject(item["subject"]):
+        return False
+    ov_s, ov_e = _hhmm_to_min(item.get("start")), _hhmm_to_min(item.get("end"))
+    if ov_s is not None and ov_e is not None and ov_e > ov_s:
+        return any(ms <= ov_s and ov_e <= me for ms, me in main_spans)
+    if ov_s is not None:
+        return item.get("start") in main_starts or any(ms <= ov_s < me for ms, me in main_spans)
+    return item.get("start") in main_starts
+
+
 def _consolidate_day_lessons(raw_items: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Drop support overlays at occupied slots, deduplicate, and merge adjacent blocks."""
-    main_starts = {i["start"] for i in raw_items if not _is_overlay_subject(i["subject"])}
+    """Drop support overlays inside occupied intervals, deduplicate, and merge adjacent blocks."""
+    main_starts = {i.get("start") for i in raw_items if not _is_overlay_subject(i["subject"])}
+    main_spans = _coalesce_main_intervals(raw_items)
     deduped: dict[tuple[str | None, str], dict[str, Any]] = {}
     for item in raw_items:
-        if _is_overlay_subject(item["subject"]) and item["start"] in main_starts:
+        if _is_suppressed_overlay(item, main_starts, main_spans):
             continue
         key = (item["start"], item["subject"].lower())
         if (ex := deduped.get(key)) is None:

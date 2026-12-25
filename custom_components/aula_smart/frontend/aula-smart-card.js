@@ -123,6 +123,7 @@ const CONFIG_LABELS = {
   husk_entity: "Husk-sensor (auto-opdages hvis tom)",
   tasks_entity: "Forældreopgave-sensor (auto-opdages hvis tom)",
   posts_entity: "Opslag-sensor (auto-opdages hvis tom)",
+  entry_id: "Integrations-ID / entry_id (valgfri ved flere instanser)",
 };
 
 const CONFIG_HELPERS = {
@@ -131,6 +132,7 @@ const CONFIG_HELPERS = {
   husk_entity: "Standard: sensor.aula_smart_local_husk",
   tasks_entity: "Standard: sensor.aula_smart_local_foraeldreopgaver",
   posts_entity: "Standard: sensor.aula_smart_local_opslag",
+  entry_id: "Lad stå tom medmindre du har flere Aula Smart (Local)-instanser.",
 };
 
 const DEFAULT_CONFIG = {
@@ -155,6 +157,7 @@ const DEFAULT_CONFIG = {
   husk_entity: "",
   tasks_entity: "",
   posts_entity: "",
+  entry_id: "",
 };
 
 const MAX_UPLOAD_BYTES = 7.5 * 1024 * 1024; // keeps base64 safely < 10 MB
@@ -1340,9 +1343,11 @@ class AulaSmartCard extends HTMLElement {
 
     const prevLayout = this._config?.layout;
     const prevEntity = String(this._config?.husk_entity || "");
+    const prevEntryId = String(this._config?.entry_id || "");
     const prevDemo = this._config?.demo_children ?? 0;
     const prevChildFilter = String(this._config?.child_filter || "");
     const nextChildFilter = String(config.child_filter || "").trim();
+    const nextEntryId = String(config.entry_id || "").trim();
     this._config = {
       ...DEFAULT_CONFIG,
       ...config,
@@ -1350,9 +1355,11 @@ class AulaSmartCard extends HTMLElement {
       accent_theme,
       demo_children,
       child_filter: nextChildFilter,
+      entry_id: nextEntryId,
     };
     const nextEntity = String(this._config.husk_entity || "");
-    const entityChanged = this._hasSetConfig && prevEntity !== nextEntity;
+    const entityChanged =
+      this._hasSetConfig && (prevEntity !== nextEntity || prevEntryId !== nextEntryId);
     const demoChanged = this._hasSetConfig && prevDemo !== demo_children;
     const filterChanged = this._hasSetConfig && prevChildFilter !== nextChildFilter;
     this._hasSetConfig = true;
@@ -1423,7 +1430,10 @@ class AulaSmartCard extends HTMLElement {
 
     const entityKey = this._config.husk_entity || "__auto__";
     const updated = huskState?.attributes?.updated;
-    const key = `${entityKey}::${updated ? String(updated) : "__initial__"}`;
+    const stamp = updated ? String(updated) : "__initial__";
+    const key = this._config.entry_id
+      ? `${entityKey}::${this._config.entry_id}::${stamp}`
+      : `${entityKey}::${stamp}`;
     if (!force && this._richFetchedKey === key) return;
     if (
       !force &&
@@ -1468,7 +1478,10 @@ class AulaSmartCard extends HTMLElement {
     };
 
     try {
-      Promise.resolve(this._hass.callWS({ type: "aula_smart/get_rich_data" }))
+      const wsMsg = this._config.entry_id
+        ? { type: "aula_smart/get_rich_data", entry_id: this._config.entry_id }
+        : { type: "aula_smart/get_rich_data" };
+      Promise.resolve(this._hass.callWS(wsMsg))
         .then((res) => {
           if (this._disconnected || gen !== this._richGen) return;
           this._richLoading = false;
@@ -1598,9 +1611,23 @@ class AulaSmartCard extends HTMLElement {
     const keys = Object.keys(this._hass.states).filter((k) =>
       k.startsWith("todo."),
     );
+    const localKeys = keys.filter((k) => k.startsWith("todo.aula_smart_local_"));
+    const aulaKeys = keys.filter(
+      (k) =>
+        k.startsWith("todo.aula_smart_") &&
+        !k.startsWith("todo.aula_smart_local_"),
+    );
+    const otherKeys = keys.filter((k) => !k.startsWith("todo.aula_smart_"));
+
     if (isParentTask) {
-      return keys.find((k) => k.includes("foraeldreopgaver")) || null;
+      const hasAulaParent =
+        localKeys.find((k) => k.includes("foraeldreopgaver")) ||
+        aulaKeys.find((k) => k.includes("foraeldreopgaver"));
+      if (hasAulaParent) return hasAulaParent;
+      if (localKeys.length > 0 || aulaKeys.length > 0) return null;
+      return otherKeys.find((k) => k.includes("foraeldreopgaver")) || null;
     }
+
     const raw = String(child || "").trim().toLowerCase();
     // Primary: match Home Assistant slugify (æ->ae, ø->o, å->a) before NFD diacritic stripping
     const haSlug = raw
@@ -1622,16 +1649,36 @@ class AulaSmartCard extends HTMLElement {
       .replace(/^_+|_+$/g, "");
     const simpleSlug = raw.replace(/\s+/g, "_");
 
-    const pakkeKeys = keys.filter((k) => k.includes("pakkeliste"));
-    const candidates = [haSlug, dkSlug, simpleSlug].filter(Boolean);
+    const localPakke = localKeys.filter((k) => k.includes("pakkeliste"));
+    const aulaPakke = aulaKeys.filter((k) => k.includes("pakkeliste"));
+    const otherPakke = otherKeys.filter((k) => k.includes("pakkeliste"));
+    const tiers =
+      localPakke.length > 0 || aulaPakke.length > 0
+        ? [localPakke, aulaPakke]
+        : [otherPakke];
+    const findFamilyList = () => {
+      for (const tier of tiers) {
+        const fam = tier.find(
+          (k) => k === "todo.pakkeliste" || k.endsWith("_pakkeliste"),
+        );
+        if (fam) return fam;
+      }
+      return null;
+    };
+
+    const candidates = [...new Set([haSlug, dkSlug, simpleSlug].filter(Boolean))];
     if (candidates.length === 0) {
-      return pakkeKeys[0] || null;
+      return findFamilyList();
     }
-    for (const cand of candidates) {
-      const exactBoundary = pakkeKeys.find((k) => k.endsWith(`_${cand}`));
-      if (exactBoundary) return exactBoundary;
+    for (const tier of tiers) {
+      for (const cand of candidates) {
+        const exactBoundary =
+          tier.find((k) => k.endsWith(`_pakkeliste_${cand}`)) ||
+          tier.find((k) => k.endsWith(`_${cand}`));
+        if (exactBoundary) return exactBoundary;
+      }
     }
-    return pakkeKeys.find((k) => k.endsWith("_pakkeliste")) || null;
+    return findFamilyList();
   }
 
   _showToast(text, opts = {}) {
@@ -1709,6 +1756,7 @@ class AulaSmartCard extends HTMLElement {
           type: "aula_smart/dismiss_action",
           action_id: id,
           dismissed: true,
+          ...(this._config.entry_id ? { entry_id: this._config.entry_id } : {}),
         }),
       )
         .then(() => {
@@ -1749,6 +1797,7 @@ class AulaSmartCard extends HTMLElement {
           type: "aula_smart/dismiss_action",
           action_id: actionId,
           dismissed: false,
+          ...(this._config.entry_id ? { entry_id: this._config.entry_id } : {}),
         }),
       )
         .then(() => {
@@ -1849,6 +1898,7 @@ class AulaSmartCard extends HTMLElement {
         filename: this._scannerFileName,
         mime_type: file.type || "application/octet-stream",
         content_base64,
+        ...(this._config.entry_id ? { entry_id: this._config.entry_id } : {}),
       };
       if (effectiveChild) payload.child = effectiveChild;
 
@@ -2029,6 +2079,7 @@ class AulaSmartCard extends HTMLElement {
         child: effectiveChild || undefined,
         is_ocr: true,
         items: selected,
+        ...(this._config.entry_id ? { entry_id: this._config.entry_id } : {}),
       });
       if (this._disconnected || startDemo !== this._config.demo_children) return;
       if (res && res.ok === false) {

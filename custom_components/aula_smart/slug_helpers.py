@@ -59,14 +59,24 @@ def _is_blocked_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
     return False
 
 
-def sanitize_sms_href(raw: Any) -> str | None:
-    """Allow only safe sms: RSVP URIs matching the frontend card allowlist."""
+def validate_sms_href(raw: Any) -> str | None:
+    """Validate strict sms: RSVP URIs; strip javascript:/data:/other schemes to None."""
     if not isinstance(raw, str) or _has_control_chars(raw):
         return None
     text = raw.strip()
-    if not text or len(text) > 200 or _ENCODED_CTRL_RE.search(text):
+    if (
+        not text
+        or len(text) > 200
+        or not text.lower().startswith("sms:")
+        or _ENCODED_CTRL_RE.search(text)
+    ):
+        return None
+    if urlsplit(text).scheme.lower() != "sms":
         return None
     return text if _SAFE_SMS_HREF_RE.fullmatch(text) else None
+
+
+sanitize_sms_href = validate_sms_href
 
 _PRIMARY_FOLD = str.maketrans({
     "æ": "ae",

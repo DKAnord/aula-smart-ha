@@ -182,11 +182,13 @@ class AulaSmartConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     ) -> FlowResult:
         """Allow updating engine_url or children without deleting the integration."""
         reconfigure_entry = self._get_reconfigure_entry()
-        existing_children = list(
-            reconfigure_entry.options.get(CONF_CHILDREN)
-            or reconfigure_entry.data.get(CONF_CHILDREN)
-            or []
+        opt_children = reconfigure_entry.options.get(CONF_CHILDREN)
+        raw_children = (
+            opt_children
+            if opt_children is not None
+            else reconfigure_entry.data.get(CONF_CHILDREN)
         )
+        existing_children = list(raw_children or [])
         current_url = str(
             reconfigure_entry.data.get(CONF_ENGINE_URL) or DEFAULT_ENGINE_URLS[0]
         )
