@@ -16,7 +16,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.util import dt as dt_util
 
 from .aula_collector import _clean_attr_str
-from .const import DOMAIN, MAX_ACTION_ID_LENGTH, MAX_DRAFT_ITEMS
+from .const import CONF_USE_ONNX_GATE, DOMAIN, MAX_ACTION_ID_LENGTH, MAX_DRAFT_ITEMS
 from .coordinator import AulaSmartCoordinator
 from .diagnostics import sanitize_last_error
 from .engine_client import EngineConnectionError
@@ -155,6 +155,8 @@ async def ws_parse_upload(
             connection.send_error(msg["id"], "empty_file", "Uploaded file is empty.")
             return
         last_ts_map[cooldown_key] = time.monotonic()
+        opt_fn = getattr(coordinator, "_opt", None)
+        use_onnx = bool(opt_fn(CONF_USE_ONNX_GATE, False)) if callable(opt_fn) else False
         try:
             result = await coordinator.client.async_parse_document(
                 filename=(str(msg["filename"]).strip() or "upload")[:120],
@@ -163,6 +165,7 @@ async def ws_parse_upload(
                 today=dt_util.now().date().isoformat(),
                 child=_clean_attr_str(msg.get("child"), 80),
                 subject_hint=_clean_attr_str(msg.get("title"), 140),
+                use_onnx_gate=use_onnx,
             )
         except EngineConnectionError as err:
             reason = sanitize_last_error(err) or "engine_error"

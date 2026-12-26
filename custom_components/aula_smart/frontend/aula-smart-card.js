@@ -2829,13 +2829,13 @@ class AulaSmartCard extends HTMLElement {
       return focusChip ? `<div class="focus-only-row">${focusChip}</div>` : "";
     }
     const pills = [
-      `<button type="button" class="filter-pill all-pill ${!activeFilterName ? "active" : ""}" role="tab" aria-selected="${!activeFilterName ? "true" : "false"}" data-action="filter-child" data-child="">Alle</button>`,
+      `<button type="button" class="filter-pill all-pill ${!activeFilterName ? "active" : ""}" role="tab" aria-selected="${!activeFilterName ? "true" : "false"}" tabindex="${!activeFilterName ? "0" : "-1"}" data-action="filter-child" data-child="">Alle</button>`,
       ...allChildren.map((c) => {
         const isAct =
           activeFilterName &&
           childNamesMatch(c.name, activeFilterName);
         const dotColor = childDotVar(c.name, allChildren);
-        return `<button type="button" class="filter-pill ${isAct ? "active" : ""}" role="tab" aria-selected="${isAct ? "true" : "false"}" data-action="filter-child" data-child="${esc(c.name)}"><span class="child-dot" style="background:${dotColor}"></span><span>${esc(c.name)}</span></button>`;
+        return `<button type="button" class="filter-pill ${isAct ? "active" : ""}" role="tab" aria-selected="${isAct ? "true" : "false"}" tabindex="${isAct ? "0" : "-1"}" data-action="filter-child" data-child="${esc(c.name)}"><span class="child-dot" style="background:${dotColor}"></span><span>${esc(c.name)}</span></button>`;
       }),
     ];
     return `
@@ -3093,8 +3093,8 @@ class AulaSmartCard extends HTMLElement {
         ? `
           <div class="sch-mode-bar">
             <div class="seg-toggle" role="tablist" aria-label="Skemavisning">
-              <button type="button" class="seg-btn ${activeMode === "day" ? "active" : ""}" role="tab" aria-selected="${activeMode === "day" ? "true" : "false"}" data-action="schedule-mode" data-mode="day">Dag</button>
-              <button type="button" class="seg-btn ${activeMode === "week" ? "active" : ""}" role="tab" aria-selected="${activeMode === "week" ? "true" : "false"}" data-action="schedule-mode" data-mode="week">Uge (Man–Fre)</button>
+              <button type="button" class="seg-btn ${activeMode === "day" ? "active" : ""}" role="tab" aria-selected="${activeMode === "day" ? "true" : "false"}" tabindex="${activeMode === "day" ? "0" : "-1"}" data-action="schedule-mode" data-mode="day">Dag</button>
+              <button type="button" class="seg-btn ${activeMode === "week" ? "active" : ""}" role="tab" aria-selected="${activeMode === "week" ? "true" : "false"}" tabindex="${activeMode === "week" ? "0" : "-1"}" data-action="schedule-mode" data-mode="week">Uge (Man–Fre)</button>
             </div>
           </div>
         `
@@ -3347,8 +3347,8 @@ class AulaSmartCard extends HTMLElement {
       <div class="weekplan-wrap">
         <div class="wp-controls">
           <div class="seg-toggle" role="tablist" aria-label="Vælg uge">
-            <button type="button" class="seg-btn ${period === "current" ? "active" : ""}" role="tab" aria-selected="${period === "current" ? "true" : "false"}" data-action="weekplan-period" data-period="current">${esc(curLabel)}</button>
-            <button type="button" class="seg-btn ${period === "next" ? "active" : ""}" role="tab" aria-selected="${period === "next" ? "true" : "false"}" data-action="weekplan-period" data-period="next">${esc(nxtLabel)}</button>
+            <button type="button" class="seg-btn ${period === "current" ? "active" : ""}" role="tab" aria-selected="${period === "current" ? "true" : "false"}" tabindex="${period === "current" ? "0" : "-1"}" data-action="weekplan-period" data-period="current">${esc(curLabel)}</button>
+            <button type="button" class="seg-btn ${period === "next" ? "active" : ""}" role="tab" aria-selected="${period === "next" ? "true" : "false"}" tabindex="${period === "next" ? "0" : "-1"}" data-action="weekplan-period" data-period="next">${esc(nxtLabel)}</button>
           </div>
           ${childSelectorHtml}
         </div>
@@ -3742,7 +3742,7 @@ class AulaSmartCard extends HTMLElement {
     }
 
     return `
-      <div class="scanner-modal" role="dialog" aria-modal="true" aria-label="${esc(modalAria)}">
+      <div class="scanner-modal" data-scanner-modal="true" role="dialog" aria-modal="true" aria-label="${esc(modalAria)}" tabindex="-1">
         <div class="scanner-head">
           <span class="scanner-title">${esc(modalHeading)}</span>
           <button type="button" class="icon-btn" data-action="close-scanner" aria-label="Luk scanner">✕</button>
@@ -5293,25 +5293,25 @@ class AulaSmartCard extends HTMLElement {
       const tabButtons = [];
       if (this._config.show_husk) {
         tabButtons.push(
-          `<button type="button" class="tab ${this._tab === "active" ? "active" : ""}" role="tab" aria-selected="${this._tab === "active" ? "true" : "false"}" data-tab="active">Overblik${activeItemsRaw.length > 0 ? ` <span class="tab-n">${activeItemsRaw.length}</span>` : ""}</button>`,
+          `<button type="button" class="tab ${this._tab === "active" ? "active" : ""}" role="tab" aria-selected="${this._tab === "active" ? "true" : "false"}" tabindex="${this._tab === "active" ? "0" : "-1"}" data-tab="active">Overblik${activeItemsRaw.length > 0 ? ` <span class="tab-n">${activeItemsRaw.length}</span>` : ""}</button>`,
         );
         tabButtons.push(
-          `<button type="button" class="tab ${this._tab === "week" ? "active" : ""}" role="tab" aria-selected="${this._tab === "week" ? "true" : "false"}" data-tab="week">Kommende <span class="tab-n">${allHusk.length}</span></button>`,
+          `<button type="button" class="tab ${this._tab === "week" ? "active" : ""}" role="tab" aria-selected="${this._tab === "week" ? "true" : "false"}" tabindex="${this._tab === "week" ? "0" : "-1"}" data-tab="week">Kommende <span class="tab-n">${allHusk.length}</span></button>`,
         );
       }
       if (showWeekplan) {
         tabButtons.push(
-          `<button type="button" class="tab ${this._tab === "weekplan" ? "active" : ""}" role="tab" aria-selected="${this._tab === "weekplan" ? "true" : "false"}" data-tab="weekplan">Ugeplan</button>`,
+          `<button type="button" class="tab ${this._tab === "weekplan" ? "active" : ""}" role="tab" aria-selected="${this._tab === "weekplan" ? "true" : "false"}" tabindex="${this._tab === "weekplan" ? "0" : "-1"}" data-tab="weekplan">Ugeplan</button>`,
         );
       }
       if (this._config.show_parent_tasks) {
         tabButtons.push(
-          `<button type="button" class="tab ${this._tab === "tasks" ? "active" : ""}" role="tab" aria-selected="${this._tab === "tasks" ? "true" : "false"}" data-tab="tasks">Forældre${openTasks > 0 ? ` <span class="tab-n">${openTasks}</span>` : ""}</button>`,
+          `<button type="button" class="tab ${this._tab === "tasks" ? "active" : ""}" role="tab" aria-selected="${this._tab === "tasks" ? "true" : "false"}" tabindex="${this._tab === "tasks" ? "0" : "-1"}" data-tab="tasks">Forældre${openTasks > 0 ? ` <span class="tab-n">${openTasks}</span>` : ""}</button>`,
         );
       }
       if (this._config.show_posts) {
         tabButtons.push(
-          `<button type="button" class="tab ${this._tab === "posts" ? "active" : ""}" role="tab" aria-selected="${this._tab === "posts" ? "true" : "false"}" data-tab="posts">Opslag${relevantPostsCount > 0 ? ` <span class="tab-n">${relevantPostsCount}</span>` : ""}</button>`,
+          `<button type="button" class="tab ${this._tab === "posts" ? "active" : ""}" role="tab" aria-selected="${this._tab === "posts" ? "true" : "false"}" tabindex="${this._tab === "posts" ? "0" : "-1"}" data-tab="posts">Opslag${relevantPostsCount > 0 ? ` <span class="tab-n">${relevantPostsCount}</span>` : ""}</button>`,
         );
       }
 
@@ -5533,33 +5533,57 @@ class AulaSmartCard extends HTMLElement {
 
     this.shadowRoot.querySelectorAll("[data-action='open-scanner']").forEach((btn) => {
       btn.addEventListener("click", () => {
-        this._scannerOpen = !this._scannerOpen;
         if (this._scannerOpen) {
-          this._scannerStep = "pick";
-          this._scannerError = "";
-          this._scannerWarning = "";
-          this._scannerChildTouched = false;
-          const kids = this._lastChildrenOrder || [];
-          this._scannerChild =
-            this._config.child_filter ||
-            this._selectedChild ||
-            (kids.length === 1 ? kids[0].name : "");
+          this._closeScanner();
+          return;
         }
-        this._render();
-        if (this._scannerOpen) {
-          this._scrollToSelector(".scanner-modal");
-        }
-      });
-    });
-
-    this.shadowRoot.querySelectorAll("[data-action='close-scanner']").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        this._scannerOpen = false;
+        this._scannerOpen = true;
         this._scannerStep = "pick";
         this._scannerError = "";
         this._scannerWarning = "";
         this._scannerChildTouched = false;
+        const kids = this._lastChildrenOrder || [];
+        this._scannerChild =
+          this._config.child_filter ||
+          this._selectedChild ||
+          (kids.length === 1 ? kids[0].name : "");
         this._render();
+        this._scrollToSelector(".scanner-modal");
+        const closeBtn = Array.from(
+          this.shadowRoot.querySelectorAll("[data-action='close-scanner']"),
+        )[0];
+        closeBtn?.focus?.();
+      });
+    });
+
+    this.shadowRoot.querySelectorAll("[data-action='close-scanner']").forEach((btn) => {
+      btn.addEventListener("click", () => this._closeScanner());
+    });
+
+    this.shadowRoot.querySelectorAll("[data-scanner-modal]").forEach((modal) => {
+      modal.addEventListener("keydown", (ev) => {
+        if (ev?.key === "Escape") {
+          ev.preventDefault?.();
+          ev.stopPropagation?.();
+          this._closeScanner();
+          return;
+        }
+        if (ev?.key === "Tab") {
+          const focusables = this._getScannerFocusables(modal);
+          if (focusables.length === 0) return;
+          const active = this.shadowRoot.activeElement || ev.target;
+          const first = focusables[0];
+          const last = focusables[focusables.length - 1];
+          if (ev.shiftKey) {
+            if (active === first || active === modal || !focusables.includes(active)) {
+              ev.preventDefault?.();
+              last.focus?.();
+            }
+          } else if (active === last) {
+            ev.preventDefault?.();
+            first.focus?.();
+          }
+        }
       });
     });
 
@@ -5742,6 +5766,83 @@ class AulaSmartCard extends HTMLElement {
       btn.addEventListener("click", () => {
         this._highlightQuote = "";
         this._render();
+      });
+    });
+
+    this._bindRovingTabs("[data-tab]", "data-tab");
+    this._bindRovingTabs("[data-action='filter-child']", "data-child");
+    this._bindRovingTabs("[data-action='schedule-mode']", "data-mode");
+    this._bindRovingTabs("[data-action='weekplan-period']", "data-period");
+  }
+
+  _getScannerFocusables(modal) {
+    if (modal && typeof modal.querySelectorAll === "function") {
+      const nodes = Array.from(
+        modal.querySelectorAll(
+          "button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex='-1'])",
+        ),
+      );
+      if (nodes.length > 0) return nodes;
+    }
+    const scannerActions = [
+      "close-scanner",
+      "scanner-child",
+      "scanner-file",
+      "scanner-demo-sample",
+      "draft-toggle",
+      "draft-field",
+      "scanner-add-row",
+      "scanner-reset",
+      "save-draft",
+    ];
+    const fallback = [];
+    for (const act of scannerActions) {
+      this.shadowRoot?.querySelectorAll(`[data-action='${act}']`).forEach((el) => {
+        if (!el.disabled && el.getAttribute?.("disabled") === null) fallback.push(el);
+      });
+    }
+    return fallback;
+  }
+
+  _closeScanner() {
+    if (!this._scannerOpen) return;
+    this._scannerOpen = false;
+    this._scannerStep = "pick";
+    this._scannerError = "";
+    this._scannerWarning = "";
+    this._scannerChildTouched = false;
+    this._render();
+    const opener = Array.from(
+      this.shadowRoot?.querySelectorAll("[data-action='open-scanner']") || [],
+    )[0];
+    opener?.focus?.();
+  }
+
+  _bindRovingTabs(selector, attrName) {
+    const tabs = Array.from(this.shadowRoot?.querySelectorAll(selector) || []);
+    if (tabs.length <= 1) return;
+    tabs.forEach((tab, idx) => {
+      tab.addEventListener("keydown", (ev) => {
+        const key = ev?.key;
+        let nextIdx = -1;
+        if (key === "ArrowRight" || key === "ArrowDown") {
+          nextIdx = (idx + 1) % tabs.length;
+        } else if (key === "ArrowLeft" || key === "ArrowUp") {
+          nextIdx = (idx - 1 + tabs.length) % tabs.length;
+        } else if (key === "Home") {
+          nextIdx = 0;
+        } else if (key === "End") {
+          nextIdx = tabs.length - 1;
+        }
+        if (nextIdx < 0) return;
+        ev.preventDefault?.();
+        const targetVal = tabs[nextIdx].getAttribute(attrName);
+        tabs[nextIdx].click();
+        const refreshed = Array.from(this.shadowRoot?.querySelectorAll(selector) || []);
+        const match =
+          refreshed.find((el) => el.getAttribute(attrName) === targetVal) ||
+          refreshed[nextIdx];
+        match?.focus?.();
       });
     });
   }

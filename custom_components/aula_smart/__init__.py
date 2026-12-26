@@ -25,6 +25,7 @@ from homeassistant.util import dt as dt_util
 from .const import (
     CARD_URL_PATH,
     CONF_ENGINE_URL,
+    CONF_USE_ONNX_GATE,
     DOMAIN,
     INST_PROFILE_IDS_KEY,
     MAX_MEDIA_FILE_BYTES,
@@ -219,6 +220,8 @@ def _register_services(hass: HomeAssistant) -> None:
         source = str(call.data.get("source", "prose"))
         save_as_note = bool(call.data.get("save_as_note", False))
         today_iso = dt_util.now().date().isoformat()
+        opt_fn = getattr(coordinator, "_opt", None)
+        use_onnx = bool(opt_fn(CONF_USE_ONNX_GATE, False)) if callable(opt_fn) else False
         try:
             result = await coordinator.client.async_parse_text(
                 {
@@ -227,6 +230,7 @@ def _register_services(hass: HomeAssistant) -> None:
                     **({"child": child} if child else {}),
                     **({"subjectHint": title} if title else {}),
                     "source": source,
+                    "useOnnxGate": use_onnx,
                 }
             )
         except EngineConnectionError as err:
@@ -259,6 +263,8 @@ def _register_services(hass: HomeAssistant) -> None:
         title = call.data.get("title") or file_stem
         save_as_note = bool(call.data.get("save_as_note", False))
         today_iso = dt_util.now().date().isoformat()
+        opt_fn = getattr(coordinator, "_opt", None)
+        use_onnx = bool(opt_fn(CONF_USE_ONNX_GATE, False)) if callable(opt_fn) else False
 
         try:
             result = await coordinator.client.async_parse_document(
@@ -268,6 +274,7 @@ def _register_services(hass: HomeAssistant) -> None:
                 today=today_iso,
                 child=str(child) if child else None,
                 subject_hint=str(title) if title else None,
+                use_onnx_gate=use_onnx,
             )
         except EngineConnectionError as err:
             reason = sanitize_last_error(err) or "engine_error"

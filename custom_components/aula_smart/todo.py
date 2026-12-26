@@ -16,7 +16,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
-from .const import DOMAIN
+from .const import DOMAIN, MAX_ACTION_ID_LENGTH
 from .coordinator import AulaSmartCoordinator
 from .sensor_helpers import device_info, prefix_child_title
 from .slug_helpers import iter_unique_child_names
@@ -122,10 +122,13 @@ class _BaseAulaTodo(CoordinatorEntity[AulaSmartCoordinator], TodoListEntity):
 
     async def async_delete_todo_items(self, uids: list[str]) -> None:
         """Persistently dismiss deleted To-Do items across coordinator refreshes."""
+        seen: set[str] = set()
         for uid in uids:
             cleaned = str(uid or "").strip()
-            if cleaned:
-                await self.coordinator.async_set_dismissed(cleaned, True)
+            if not cleaned or len(cleaned) > MAX_ACTION_ID_LENGTH or cleaned in seen:
+                continue
+            seen.add(cleaned)
+            await self.coordinator.async_set_dismissed(cleaned, True)
 
 
 class AulaFamilyPackingTodo(_BaseAulaTodo):
