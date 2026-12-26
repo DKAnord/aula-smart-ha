@@ -19,6 +19,7 @@ from .const import (
     CONF_CHILD_CALENDAR, CONF_CHILD_INSTITUTION_TYPE,
     CONF_CHILD_NAME, CONF_CHILD_SENSOR, MAX_LESSONS_PER_DAY,
 )
+from .sensor_helpers import safe_iso_date as _safe_iso_date
 from .slug_helpers import match_child_name, match_configured_child, slugify_child
 
 _LOGGER = logging.getLogger(__name__)
@@ -158,16 +159,6 @@ def format_sleep_summary(intervals: list[dict[str, Any]] | None) -> str | None:
 
 def _match_child(hint: str, configured: list[str], fallback: str = "") -> str:
     return match_child_name(hint, configured, fallback)
-
-
-def _safe_iso_date(raw: Any, fallback: date | None = None) -> date | None:
-    """Parse an ISO YYYY-MM-DD prefix safely, returning fallback on invalid dates."""
-    if not isinstance(raw, str) or len(raw) < 10:
-        return fallback
-    try:
-        return date.fromisoformat(raw[:10])
-    except ValueError:
-        return fallback
 
 
 def _infer_cal_child(eid: str, friendly: str, configured: list[str]) -> str:

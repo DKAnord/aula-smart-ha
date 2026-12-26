@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from datetime import date, timedelta
 from typing import Any
 
 from homeassistant.components.sensor import SensorEntity
@@ -11,7 +10,6 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity import EntityCategory
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
-from homeassistant.util import dt as dt_util
 
 from .const import CONF_ENABLE_POSTS, DOMAIN
 from .coordinator import AulaSmartCoordinator
@@ -21,14 +19,12 @@ from .sensor_helpers import (
     compact_post,
     device_info,
     fit_recorder_budget,
-    format_active_day_label,
     format_items_summary,
     format_lessons_summary,
-    get_active_date_iso,
-    is_weekend_rollover,
     lookup_child_lessons,
     merge_children_status,
     prefix_child_title,
+    resolve_child_active_window as _resolve_child_active_window,
     resolve_children_status,
     resolve_family_active_window as _resolve_family_active_window,
     resolve_lessons_for_date,
@@ -225,7 +221,7 @@ class AulaChildHuskSensor(_BaseAulaSensor):
         data = self.coordinator.data or {}
         needle = self._child_name.lower()
         for c in data.get("children") or []:
-            if str(c.get("name") or "").lower() == needle:
+            if isinstance(c, dict) and str(c.get("name") or "").lower() == needle:
                 return c
         return {"name": self._child_name, "showTomorrow": False, "flipReason": "today"}
 
@@ -244,17 +240,11 @@ class AulaChildHuskSensor(_BaseAulaSensor):
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
         data = self.coordinator.data or {}
-        today = str(data.get("today") or dt_util.now().date().isoformat())
-        tomorrow = (date.fromisoformat(today) + timedelta(days=1)).isoformat()
         view = self._view_state()
         child_status = self._child_status()
         show_tomorrow = bool(child_status.get("show_tomorrow", view.get("showTomorrow", False)))
-        active_date = str(view.get("activeDay") or get_active_date_iso(today, show_tomorrow))
-        active_label = str(view.get("activeDayLabel") or format_active_day_label(today, active_date))
-        weekend_roll = (
-            bool(view["isWeekendRollover"])
-            if "isWeekendRollover" in view
-            else is_weekend_rollover(today, show_tomorrow)
+        today, tomorrow, active_date, active_label, weekend_roll = _resolve_child_active_window(
+            data, view, show_tomorrow=show_tomorrow
         )
         active_lessons_map = resolve_lessons_for_date(data, active_date, today, tomorrow)
         active_lessons = lookup_child_lessons(active_lessons_map, self._child_name)

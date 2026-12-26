@@ -31,9 +31,22 @@ def device_info(entry: ConfigEntry) -> DeviceInfo:
     )
 
 
+def safe_iso_date(raw: Any, fallback: date | None = None) -> date | None:
+    """Parse an ISO YYYY-MM-DD (or YYYY-MM-DD[T ]...) prefix safely."""
+    if not isinstance(raw, str):
+        return fallback
+    text = raw.strip()
+    if len(text) < 10 or (len(text) > 10 and text[10] not in ("T", "t", " ")):
+        return fallback
+    try:
+        return date.fromisoformat(text[:10])
+    except ValueError:
+        return fallback
+
+
 def get_active_date_iso(today_iso: str, show_tomorrow: bool) -> str:
     """Return next school day ISO date, rolling Saturday/Sunday forward to Monday."""
-    base = date.fromisoformat(today_iso)
+    base = safe_iso_date(today_iso) or dt_util.now().date()
     target = base + timedelta(days=1) if show_tomorrow else base
     if target.weekday() >= 5:
         target += timedelta(days=7 - target.weekday())
@@ -42,18 +55,20 @@ def get_active_date_iso(today_iso: str, show_tomorrow: bool) -> str:
 
 def is_weekend_rollover(today_iso: str, show_tomorrow: bool) -> bool:
     """Return True when active_day rolls past a weekend onto Monday."""
-    base = date.fromisoformat(today_iso)
+    base = safe_iso_date(today_iso) or dt_util.now().date()
     return base.weekday() >= 5 or (base + timedelta(days=1) if show_tomorrow else base).weekday() >= 5
 
 
 def format_active_day_label(today_iso: str, active_day_iso: str) -> str:
     """Return Danish active day label ('I dag', 'I morgen', or 'Mandag 14/12')."""
-    if active_day_iso == today_iso:
+    base = safe_iso_date(today_iso) or dt_util.now().date()
+    target = safe_iso_date(active_day_iso)
+    if target is None:
+        return str(active_day_iso or "").strip() or "I dag"
+    if target == base:
         return "I dag"
-    base = date.fromisoformat(today_iso)
-    if base.weekday() < 5 and active_day_iso == (base + timedelta(days=1)).isoformat():
+    if base.weekday() < 5 and target == base + timedelta(days=1):
         return "I morgen"
-    target = date.fromisoformat(active_day_iso)
     return f"{_DANISH_WEEKDAYS[target.weekday()]} {target.day}/{target.month}"
 
 
@@ -166,19 +181,59 @@ def resolve_children_status(data: dict[str, Any]) -> list[dict[str, Any]]:
 
 def resolve_family_active_window(data: dict[str, Any]) -> tuple[str, str, str, str, bool]:
     """Return (today, tomorrow, active_day, active_day_label, is_weekend_rollover)."""
-    today = str(data.get("today") or dt_util.now().date().isoformat())
-    tomorrow = (date.fromisoformat(today) + timedelta(days=1)).isoformat()
+    today_date = safe_iso_date(data.get("today")) or dt_util.now().date()
+    today = today_date.isoformat()
+    tomorrow = (today_date + timedelta(days=1)).isoformat()
     child_views = data.get("children") or []
     children_status = resolve_children_status(data)
     any_tomorrow = any(bool(c.get("show_tomorrow")) for c in children_status) or any(
-        bool(c.get("showTomorrow")) for c in child_views
+        isinstance(c, dict) and bool(c.get("showTomorrow")) for c in child_views
     )
-    active_day = str(data.get("activeDay") or get_active_date_iso(today, any_tomorrow))
-    active_day_label = str(data.get("activeDayLabel") or format_active_day_label(today, active_day))
+    raw_active = data.get("activeDay")
+    parsed_active = safe_iso_date(raw_active)
+    active_day = (
+        parsed_active.isoformat()
+        if parsed_active is not None
+        else get_active_date_iso(today, any_tomorrow)
+    )
+    raw_label = str(data.get("activeDayLabel") or "").strip()
+    active_day_label = (
+        raw_label
+        if raw_label and (parsed_active is not None or not raw_active)
+        else format_active_day_label(today, active_day)
+    )
     weekend_roll = (
         bool(data["isWeekendRollover"])
         if "isWeekendRollover" in data
         else is_weekend_rollover(today, any_tomorrow)
+    )
+    return today, tomorrow, active_day, active_day_label, weekend_roll
+
+
+def resolve_child_active_window(
+    data: dict[str, Any], view: dict[str, Any], *, show_tomorrow: bool
+) -> tuple[str, str, str, str, bool]:
+    """Return (today, tomorrow, active_day, active_day_label, is_weekend_rollover) for a child."""
+    today_date = safe_iso_date(data.get("today")) or dt_util.now().date()
+    today = today_date.isoformat()
+    tomorrow = (today_date + timedelta(days=1)).isoformat()
+    raw_active = view.get("activeDay")
+    parsed_active = safe_iso_date(raw_active)
+    active_day = (
+        parsed_active.isoformat()
+        if parsed_active is not None
+        else get_active_date_iso(today, show_tomorrow)
+    )
+    raw_label = str(view.get("activeDayLabel") or "").strip()
+    active_day_label = (
+        raw_label
+        if raw_label and (parsed_active is not None or not raw_active)
+        else format_active_day_label(today, active_day)
+    )
+    weekend_roll = (
+        bool(view["isWeekendRollover"])
+        if "isWeekendRollover" in view
+        else is_weekend_rollover(today, show_tomorrow)
     )
     return today, tomorrow, active_day, active_day_label, weekend_roll
 
