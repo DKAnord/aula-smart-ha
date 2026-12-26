@@ -5250,6 +5250,122 @@ class TestDaycareMultiChildAndFeedbackFlow(unittest.TestCase):
             ],
         )
 
+    def test_safe_iso_date_and_unified_active_day_window_hardening(self) -> None:
+        """Verify safe_iso_date and unified family/child active-day window resolution."""
+        from datetime import date as _date
+
+        sh_mod = _load_submodule("sensor_helpers")
+        rich_mod = _load_submodule("rich_data")
+        sensor_mod = _load_submodule("sensor")
+        bs_mod = _load_submodule("binary_sensor")
+
+        self.assertEqual(sh_mod.safe_iso_date("2026-12-26"), _date(2026, 12, 26))
+        self.assertEqual(sh_mod.safe_iso_date("2026-12-26T17:15:00+01:00"), _date(2026, 12, 26))
+        self.assertEqual(sh_mod.safe_iso_date(" 2026-12-26 08:00:00 "), _date(2026, 12, 26))
+        self.assertIs(rich_mod._safe_iso_date, sh_mod.safe_iso_date)
+
+        for bad in ("2026-02-30", "2026-13-45", "2026-12-26junk", "", None, 123):
+            self.assertIsNone(sh_mod.safe_iso_date(bad))
+            self.assertEqual(sh_mod.safe_iso_date(bad, _date(2026, 12, 1)), _date(2026, 12, 1))
+
+        dt_mod = sys.modules["homeassistant.util.dt"]
+        orig_now = dt_mod.now
+        dt_mod.now = lambda: datetime(2026, 12, 11, 17, 30, tzinfo=timezone.utc)
+        try:
+            # Helpers never raise ValueError on malformed or timestamp-suffixed dates
+            self.assertEqual(sh_mod.get_active_date_iso("not-a-date", False), "2026-12-11")
+            self.assertEqual(sh_mod.get_active_date_iso("2026-12-11T17:30:00+01:00", True), "2026-12-14")
+            self.assertFalse(sh_mod.is_weekend_rollover("not-a-date", False))
+            self.assertTrue(sh_mod.is_weekend_rollover("2026-12-11T17:30:00+01:00", True))
+            self.assertEqual(sh_mod.format_active_day_label("not-a-date", "2026-12-11"), "I dag")
+            self.assertEqual(sh_mod.format_active_day_label("2026-12-11", "bad-date"), "bad-date")
+
+            entry = sys.modules["homeassistant.config_entries"].ConfigEntry("e_win")
+
+            class _FakeCoord:
+                def __init__(self, data: dict[str, Any]):
+                    self.data = data
+                    self.completed_ids: dict[str, str] = {}
+                    self.dismissed_ids: dict[str, str] = {}
+                    self.children_cfg = [{"name": "Emil", "sensor_entity_id": "sensor.aula_emil"}]
+
+            class _FakeStates:
+                def async_all(self, _domain=None):
+                    return []
+
+                def get(self, _eid):
+                    return None
+
+            class _FakeHass:
+                states = _FakeStates()
+
+            # 1) Malformed today + malformed activeDay + stale label + non-dict child entry
+            malformed_coord = _FakeCoord(
+                {
+                    "today": "not-a-date",
+                    "activeDay": "2026-02-30",
+                    "activeDayLabel": "Stale label",
+                    "children": ["bad-entry", {"name": "Emil", "showTomorrow": True, "activeDay": "2026-02-30", "activeDayLabel": "Stale child label"}],
+                    "children_status": [{"name": "Emil", "show_tomorrow": True}],
+                    "husk": [{"id": "h1", "child": "Emil", "date": "2026-12-14", "title": "Husk idrætstøj"}],
+                    "actions": [],
+                    "postSummaries": [],
+                }
+            )
+            fam = sensor_mod.AulaFamilyHuskSensor(malformed_coord, entry).extra_state_attributes
+            nxt = sensor_mod.AulaNextSchoolDaySensor(malformed_coord, entry).extra_state_attributes
+            child = sensor_mod.AulaChildHuskSensor(malformed_coord, entry, "Emil").extra_state_attributes
+            bs_fam = bs_mod.AulaSchoolBagReadyBinarySensor(malformed_coord, entry).extra_state_attributes
+            bs_child = bs_mod.AulaChildSchoolBagReadyBinarySensor(malformed_coord, entry, "Emil").extra_state_attributes
+            rich = asyncio.run(rich_mod.async_collect_rich_data(_FakeHass(), malformed_coord))
+
+            for attrs in (fam, nxt, child, bs_fam, bs_child, rich):
+                self.assertEqual(attrs["active_day"], "2026-12-14")
+                self.assertEqual(attrs["active_day_label"], "Mandag 14/12")
+            for attrs in (fam, nxt, child, bs_fam, bs_child):
+                self.assertTrue(attrs["is_weekend_rollover"])
+
+            # 2) Timestamp-suffixed today rolls cleanly across all sensors/binary sensors
+            ts_coord = _FakeCoord(
+                {
+                    "today": "2026-12-11T17:15:00+01:00",
+                    "children": [{"name": "Emil", "showTomorrow": True}],
+                    "children_status": [{"name": "Emil", "show_tomorrow": True}],
+                    "husk": [{"id": "h1", "child": "Emil", "date": "2026-12-14", "title": "Husk idrætstøj"}],
+                }
+            )
+            for attrs in (
+                sensor_mod.AulaFamilyHuskSensor(ts_coord, entry).extra_state_attributes,
+                sensor_mod.AulaChildHuskSensor(ts_coord, entry, "Emil").extra_state_attributes,
+                bs_mod.AulaSchoolBagReadyBinarySensor(ts_coord, entry).extra_state_attributes,
+                bs_mod.AulaChildSchoolBagReadyBinarySensor(ts_coord, entry, "Emil").extra_state_attributes,
+            ):
+                self.assertEqual(attrs["active_day"], "2026-12-14")
+                self.assertEqual(attrs["active_day_label"], "Mandag 14/12")
+                self.assertTrue(attrs["is_weekend_rollover"])
+
+            # 3) Valid engine-provided activeDay + activeDayLabel honored verbatim
+            valid_coord = _FakeCoord(
+                {
+                    "today": "2026-12-11",
+                    "activeDay": "2026-12-15",
+                    "activeDayLabel": "Tirsdag 15/12",
+                    "children": [{"name": "Emil", "showTomorrow": False, "activeDay": "2026-12-16", "activeDayLabel": "Onsdag 16/12"}],
+                    "children_status": [{"name": "Emil", "show_tomorrow": False}],
+                    "husk": [],
+                }
+            )
+            fam_v = sensor_mod.AulaFamilyHuskSensor(valid_coord, entry).extra_state_attributes
+            bs_fam_v = bs_mod.AulaSchoolBagReadyBinarySensor(valid_coord, entry).extra_state_attributes
+            child_v = sensor_mod.AulaChildHuskSensor(valid_coord, entry, "Emil").extra_state_attributes
+            bs_child_v = bs_mod.AulaChildSchoolBagReadyBinarySensor(valid_coord, entry, "Emil").extra_state_attributes
+            self.assertEqual((fam_v["active_day"], fam_v["active_day_label"]), ("2026-12-15", "Tirsdag 15/12"))
+            self.assertEqual((bs_fam_v["active_day"], bs_fam_v["active_day_label"]), ("2026-12-15", "Tirsdag 15/12"))
+            self.assertEqual((child_v["active_day"], child_v["active_day_label"]), ("2026-12-16", "Onsdag 16/12"))
+            self.assertEqual((bs_child_v["active_day"], bs_child_v["active_day_label"]), ("2026-12-16", "Onsdag 16/12"))
+        finally:
+            dt_mod.now = orig_now
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -9,17 +9,15 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
-from homeassistant.util import dt as dt_util
 
 from .const import DOMAIN
 from .coordinator import AulaSmartCoordinator
 from .sensor_helpers import (
     compact_item,
     device_info,
-    format_active_day_label,
     format_items_summary,
-    get_active_date_iso,
-    is_weekend_rollover,
+    resolve_child_active_window,
+    resolve_family_active_window,
 )
 from .slug_helpers import iter_unique_child_names
 
@@ -54,20 +52,7 @@ class AulaSchoolBagReadyBinarySensor(
 
     def _active_stats(self) -> tuple[str, str, bool, int, int, int, int, str]:
         data = self.coordinator.data or {}
-        today = str(data.get("today") or dt_util.now().date().isoformat())
-        child_views = data.get("children") or data.get("children_status") or []
-        any_tomorrow = any(
-            bool(c.get("showTomorrow") or c.get("show_tomorrow"))
-            for c in child_views
-            if isinstance(c, dict)
-        )
-        active_day = str(data.get("activeDay") or get_active_date_iso(today, any_tomorrow))
-        active_day_label = str(data.get("activeDayLabel") or format_active_day_label(today, active_day))
-        weekend_rollover = (
-            bool(data["isWeekendRollover"])
-            if "isWeekendRollover" in data
-            else is_weekend_rollover(today, any_tomorrow)
-        )
+        _, _, active_day, active_day_label, weekend_rollover = resolve_family_active_window(data)
 
         dismissed_ids = getattr(self.coordinator, "dismissed_ids", {}) or {}
         completed_ids = self.coordinator.completed_ids
@@ -146,7 +131,6 @@ class AulaChildSchoolBagReadyBinarySensor(
 
     def _active_stats(self) -> tuple[str, str, bool, int, int, int, int, str]:
         data = self.coordinator.data or {}
-        today = str(data.get("today") or dt_util.now().date().isoformat())
         needle = self._child_name.lower()
         view: dict[str, Any] = {}
         for c in data.get("children") or data.get("children_status") or []:
@@ -154,12 +138,8 @@ class AulaChildSchoolBagReadyBinarySensor(
                 view = c
                 break
         show_tomorrow = bool(view.get("showTomorrow", view.get("show_tomorrow", False)))
-        active_day = str(view.get("activeDay") or get_active_date_iso(today, show_tomorrow))
-        active_day_label = str(view.get("activeDayLabel") or format_active_day_label(today, active_day))
-        weekend_rollover = (
-            bool(view["isWeekendRollover"])
-            if "isWeekendRollover" in view
-            else is_weekend_rollover(today, show_tomorrow)
+        _, _, active_day, active_day_label, weekend_rollover = resolve_child_active_window(
+            data, view, show_tomorrow=show_tomorrow
         )
 
         dismissed_ids = getattr(self.coordinator, "dismissed_ids", {}) or {}

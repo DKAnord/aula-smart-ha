@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from datetime import date, timedelta
 from typing import Any
 
 from homeassistant.components.sensor import SensorEntity
@@ -11,7 +10,6 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity import EntityCategory
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
-from homeassistant.util import dt as dt_util
 
 from .const import CONF_ENABLE_POSTS, DOMAIN
 from .coordinator import AulaSmartCoordinator
@@ -21,14 +19,12 @@ from .sensor_helpers import (
     compact_post,
     device_info,
     fit_recorder_budget,
-    format_active_day_label,
     format_items_summary,
     format_lessons_summary,
-    get_active_date_iso,
-    is_weekend_rollover,
+    format_next_parent_task,
     lookup_child_lessons,
-    merge_children_status,
-    prefix_child_title,
+    resolve_child_active_window as _resolve_child_active_window,
+    resolve_child_view_and_status,
     resolve_children_status,
     resolve_family_active_window as _resolve_family_active_window,
     resolve_lessons_for_date,
@@ -221,22 +217,6 @@ class AulaChildHuskSensor(_BaseAulaSensor):
             if str(a.get("child") or "").lower() in (needle, "")
         ][:25]
 
-    def _view_state(self) -> dict[str, Any]:
-        data = self.coordinator.data or {}
-        needle = self._child_name.lower()
-        for c in data.get("children") or []:
-            if str(c.get("name") or "").lower() == needle:
-                return c
-        return {"name": self._child_name, "showTomorrow": False, "flipReason": "today"}
-
-    def _child_status(self) -> dict[str, Any]:
-        data = self.coordinator.data or {}
-        needle = self._child_name.lower()
-        for st in resolve_children_status(data):
-            if str(st.get("name") or "").lower() == needle:
-                return st
-        return merge_children_status([], [self._view_state()])[0]
-
     @property
     def native_value(self) -> int:
         return len(self._child_items())
@@ -244,17 +224,10 @@ class AulaChildHuskSensor(_BaseAulaSensor):
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
         data = self.coordinator.data or {}
-        today = str(data.get("today") or dt_util.now().date().isoformat())
-        tomorrow = (date.fromisoformat(today) + timedelta(days=1)).isoformat()
-        view = self._view_state()
-        child_status = self._child_status()
+        view, child_status = resolve_child_view_and_status(data, self._child_name)
         show_tomorrow = bool(child_status.get("show_tomorrow", view.get("showTomorrow", False)))
-        active_date = str(view.get("activeDay") or get_active_date_iso(today, show_tomorrow))
-        active_label = str(view.get("activeDayLabel") or format_active_day_label(today, active_date))
-        weekend_roll = (
-            bool(view["isWeekendRollover"])
-            if "isWeekendRollover" in view
-            else is_weekend_rollover(today, show_tomorrow)
+        today, tomorrow, active_date, active_label, weekend_roll = _resolve_child_active_window(
+            data, view, show_tomorrow=show_tomorrow
         )
         active_lessons_map = resolve_lessons_for_date(data, active_date, today, tomorrow)
         active_lessons = lookup_child_lessons(active_lessons_map, self._child_name)
@@ -320,18 +293,10 @@ class AulaParentTasksSensor(_BaseAulaSensor):
             compact_item(a, completed) for a in _active_list(self.coordinator, "parentTasks")[:30]
         ]
         open_items = [i for i in items if not i["completed"]]
-        next_task: str | None = None
-        if open_items:
-            first = open_items[0]
-            child = str(first.get("child") or "").strip()
-            title = str(first.get("title") or "").strip()
-            due = str(first.get("deadline") or first.get("date") or "").strip()
-            base = prefix_child_title(child, title)
-            next_task = f"{base} ({due})" if due else base
         return fit_recorder_budget({
             "items": items,
             "open_count": len(open_items),
-            "next_task": next_task,
+            "next_task": format_next_parent_task(open_items),
             "summary": format_items_summary(
                 items,
                 include_child=True,

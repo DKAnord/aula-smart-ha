@@ -2,19 +2,28 @@
 
 from __future__ import annotations
 
-from datetime import date, timedelta
 import json
 from typing import Any
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.helpers.device_registry import DeviceEntryType, DeviceInfo
-from homeassistant.util import dt as dt_util
 
-from .aula_collector import format_picked_up_short
+from .active_window import (
+    format_active_day_label as format_active_day_label,
+    get_active_date_iso as get_active_date_iso,
+    is_weekend_rollover as is_weekend_rollover,
+    lookup_child_lessons as lookup_child_lessons,
+    merge_children_status as merge_children_status,
+    resolve_child_active_window as resolve_child_active_window,
+    resolve_child_view_and_status as resolve_child_view_and_status,
+    resolve_children_status as resolve_children_status,
+    resolve_family_active_window as resolve_family_active_window,
+    resolve_lessons_for_date as resolve_lessons_for_date,
+    safe_iso_date as safe_iso_date,
+)
 from .const import DOMAIN, MAX_SENSOR_ATTR_BYTES, VERSION
 from .slug_helpers import validate_sms_href
 
-_DANISH_WEEKDAYS = ("Mandag", "Tirsdag", "Onsdag", "Torsdag", "Fredag", "Lørdag", "Søndag")
 _ITEM_LIST_KEYS = ("items", "today_items", "tomorrow_items", "active_day_items", "active_items")
 _LESSON_KEYS = ("today_lessons", "tomorrow_lessons", "active_lessons")
 
@@ -29,87 +38,6 @@ def device_info(entry: ConfigEntry) -> DeviceInfo:
         sw_version=VERSION,
         entry_type=DeviceEntryType.SERVICE,
     )
-
-
-def get_active_date_iso(today_iso: str, show_tomorrow: bool) -> str:
-    """Return next school day ISO date, rolling Saturday/Sunday forward to Monday."""
-    base = date.fromisoformat(today_iso)
-    target = base + timedelta(days=1) if show_tomorrow else base
-    if target.weekday() >= 5:
-        target += timedelta(days=7 - target.weekday())
-    return target.isoformat()
-
-
-def is_weekend_rollover(today_iso: str, show_tomorrow: bool) -> bool:
-    """Return True when active_day rolls past a weekend onto Monday."""
-    base = date.fromisoformat(today_iso)
-    return base.weekday() >= 5 or (base + timedelta(days=1) if show_tomorrow else base).weekday() >= 5
-
-
-def format_active_day_label(today_iso: str, active_day_iso: str) -> str:
-    """Return Danish active day label ('I dag', 'I morgen', or 'Mandag 14/12')."""
-    if active_day_iso == today_iso:
-        return "I dag"
-    base = date.fromisoformat(today_iso)
-    if base.weekday() < 5 and active_day_iso == (base + timedelta(days=1)).isoformat():
-        return "I morgen"
-    target = date.fromisoformat(active_day_iso)
-    return f"{_DANISH_WEEKDAYS[target.weekday()]} {target.day}/{target.month}"
-
-
-def merge_children_status(
-    live_statuses: list[dict[str, Any]], engine_children: list[dict[str, Any]]
-) -> list[dict[str, Any]]:
-    """Merge live Aula integration status dicts with engine show_tomorrow/flip_reason."""
-    engine_by_name = {
-        str(c.get("name") or "").lower(): c for c in engine_children if isinstance(c, dict) and c.get("name")
-    }
-    merged: list[dict[str, Any]] = []
-    seen: set[str] = set()
-    for status in live_statuses:
-        if not isinstance(status, dict):
-            continue
-        key = str(status.get("name") or "").lower()
-        seen.add(key)
-        view = engine_by_name.get(key, {})
-        base_status = {k: v for k, v in status.items() if k != "picked_up_by"}
-        merged.append({
-            **base_status,
-            "picked_up_short": view.get("pickedUpShort") or status.get("picked_up_short") or format_picked_up_short(status.get("picked_up_by")),
-            "sleep_today": status.get("sleep_today"),
-            "show_tomorrow": bool(view.get("showTomorrow", status.get("show_tomorrow", False))),
-            "flip_reason": str(view.get("flipReason") or status.get("flip_reason") or "today"),
-            "active_day": view.get("activeDay") or status.get("active_day"),
-            "active_day_label": view.get("activeDayLabel") or status.get("active_day_label"),
-        })
-    for key, view in engine_by_name.items():
-        if key not in seen:
-            merged.append({
-                "name": str(view.get("name") or ""), "institution_type": "school", "presence_state": None,
-                "check_in": None, "check_out": None, "expected_in": None, "expected_out": None,
-                "picked_up_short": view.get("pickedUpShort"), "location": None,
-                "comment": None, "sleep_today": None, "show_tomorrow": bool(view.get("showTomorrow", False)),
-                "flip_reason": str(view.get("flipReason") or "today"), "active_day": view.get("activeDay"),
-                "active_day_label": view.get("activeDayLabel"),
-            })
-    return merged
-
-
-def resolve_lessons_for_date(
-    data: dict[str, Any], target_date: str, today_iso: str, tomorrow_iso: str
-) -> dict[str, list[dict[str, Any]]]:
-    """Resolve child -> lessons map for target_date, supporting weekend rollover."""
-    by_date = data.get("lessons_by_date")
-    if isinstance(by_date, dict) and isinstance(by_date.get(target_date), dict):
-        return by_date[target_date]
-    if target_date == today_iso:
-        return data.get("today_lessons") or {}
-    if target_date == tomorrow_iso:
-        return data.get("tomorrow_lessons") or {}
-    next_school = data.get("next_school_day_lessons")
-    if isinstance(next_school, dict) and target_date == get_active_date_iso(today_iso, True):
-        return next_school
-    return data.get("active_lessons") or {}
 
 
 def compact_item(action: dict[str, Any], completed_ids: dict[str, str]) -> dict[str, Any]:
@@ -155,47 +83,6 @@ def compact_post(post: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
-def resolve_children_status(data: dict[str, Any]) -> list[dict[str, Any]]:
-    """Return merged children_status, synthesizing fallback entries if absent."""
-    raw_status = data.get("children_status")
-    engine_children = data.get("children") or []
-    if isinstance(raw_status, list) and raw_status:
-        return merge_children_status(raw_status, engine_children)
-    return merge_children_status([], engine_children)
-
-
-def resolve_family_active_window(data: dict[str, Any]) -> tuple[str, str, str, str, bool]:
-    """Return (today, tomorrow, active_day, active_day_label, is_weekend_rollover)."""
-    today = str(data.get("today") or dt_util.now().date().isoformat())
-    tomorrow = (date.fromisoformat(today) + timedelta(days=1)).isoformat()
-    child_views = data.get("children") or []
-    children_status = resolve_children_status(data)
-    any_tomorrow = any(bool(c.get("show_tomorrow")) for c in children_status) or any(
-        bool(c.get("showTomorrow")) for c in child_views
-    )
-    active_day = str(data.get("activeDay") or get_active_date_iso(today, any_tomorrow))
-    active_day_label = str(data.get("activeDayLabel") or format_active_day_label(today, active_day))
-    weekend_roll = (
-        bool(data["isWeekendRollover"])
-        if "isWeekendRollover" in data
-        else is_weekend_rollover(today, any_tomorrow)
-    )
-    return today, tomorrow, active_day, active_day_label, weekend_roll
-
-
-def lookup_child_lessons(lessons_map: Any, child_name: str) -> list[dict[str, Any]]:
-    """Case-insensitive lookup of a single child's day lessons."""
-    if not isinstance(lessons_map, dict):
-        return []
-    if child_name in lessons_map and isinstance(lessons_map[child_name], list):
-        return list(lessons_map[child_name])
-    needle = child_name.lower()
-    for key, val in lessons_map.items():
-        if str(key).lower() == needle and isinstance(val, list):
-            return list(val)
-    return []
-
-
 def prefix_child_title(child: str, title: str) -> str:
     """Prefix title with 'Child: ' unless title already begins with 'child:' or 'child '."""
     if not child:
@@ -204,6 +91,18 @@ def prefix_child_title(child: str, title: str) -> str:
     if low_title.startswith(f"{low_child}:") or low_title.startswith(f"{low_child} "):
         return title
     return f"{child}: {title}"
+
+
+def format_next_parent_task(open_items: list[dict[str, Any]]) -> str | None:
+    """Format the first open parent task with child prefix and optional due date."""
+    if not open_items:
+        return None
+    first = open_items[0]
+    child = str(first.get("child") or "").strip()
+    title = str(first.get("title") or "").strip()
+    due = str(first.get("deadline") or first.get("date") or "").strip()
+    base = prefix_child_title(child, title)
+    return f"{base} ({due})" if due else base
 
 
 def format_items_summary(
