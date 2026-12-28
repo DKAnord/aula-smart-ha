@@ -15,6 +15,7 @@ from homeassistant.util import dt as dt_util
 from .const import DOMAIN
 from .coordinator import AulaSmartCoordinator
 from .sensor_helpers import device_info
+from .slug_helpers import mask_phone_numbers
 
 _TYPE_ICON = {
     "tur": "🚌",
@@ -109,21 +110,30 @@ def _action_to_calendar_event(action: dict[str, Any]) -> CalendarEvent | None:
     atype = str(action.get("type") or "husk")
     icon = _TYPE_ICON.get(atype, "📌")
     child = str(action.get("child") or "").strip()
-    title = str(action.get("title") or "").strip()
+    raw_phone = action.get("rsvpPhone") or action.get("rsvp_phone")
+    title = mask_phone_numbers(action.get("title") or "", known_phone=raw_phone).strip()
     prefix = f"{icon} {child}: " if child else f"{icon} "
     summary = f"{prefix}{title}"[:160]
 
     desc_lines: list[str] = []
     if action.get("deadline") and action.get("date") and action["deadline"] != action["date"]:
         desc_lines.append(f"Frist: {action['deadline']}")
-    if action.get("timePlace"):
-        desc_lines.append(f"Tid/sted: {action['timePlace']}")
+    time_place = (
+        mask_phone_numbers(action["timePlace"], known_phone=raw_phone).strip()
+        if action.get("timePlace")
+        else ""
+    )
+    if time_place:
+        desc_lines.append(f"Tid/sted: {time_place}")
     if action.get("mobilePayBox"):
         desc_lines.append(f"MobilePay Box: {action['mobilePayBox']}")
-    if action.get("rsvpPhone"):
-        desc_lines.append(f"RSVP tlf: {action['rsvpPhone']}")
-    if action.get("quote"):
-        desc_lines.append(str(action["quote"]))
+    quote = (
+        mask_phone_numbers(action["quote"], known_phone=raw_phone).strip()
+        if action.get("quote")
+        else ""
+    )
+    if quote:
+        desc_lines.append(quote)
 
     return CalendarEvent(
         uid=str(action.get("id") or ""),
@@ -131,5 +141,5 @@ def _action_to_calendar_event(action: dict[str, Any]) -> CalendarEvent | None:
         start=ev_date,
         end=ev_date + timedelta(days=1),
         description="\n".join(desc_lines) if desc_lines else None,
-        location=str(action["timePlace"]) if action.get("timePlace") else None,
+        location=time_place or None,
     )

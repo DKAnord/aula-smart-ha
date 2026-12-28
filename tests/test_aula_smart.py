@@ -16,6 +16,7 @@ import unittest
 from zoneinfo import ZoneInfo
 
 import aiohttp
+from aiohttp import web as aiohttp_web
 import yaml
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -131,6 +132,29 @@ def _install_ha_stubs() -> None:
         path: str
         cache_headers: bool = True
 
+    class HomeAssistantView:
+        url: str | None = None
+        extra_urls: list[str] = []
+        requires_auth = True
+        cors_allowed = False
+        max_body_size: int | None = None
+
+        @staticmethod
+        def json(result, status_code=200, headers=None):
+            return aiohttp_web.json_response(
+                result, status=int(status_code), headers=headers
+            )
+
+        def json_message(
+            self, message, status_code=200, message_code=None, headers=None
+        ):
+            data = {"message": message}
+            if message_code is not None:
+                data["code"] = message_code
+            return self.json(data, status_code, headers=headers)
+
+    http_mod.KEY_HASS = "hass"
+    http_mod.HomeAssistantView = HomeAssistantView
     http_mod.StaticPathConfig = StaticPathConfig
 
     class ConfigEntry:
@@ -564,6 +588,55 @@ def _free_port() -> int:
         return int(sock.getsockname()[1])
 
 
+async def _post_multipart(
+    view,
+    *,
+    fields: dict[str, str] | None = None,
+    file_bytes: bytes | None = None,
+    filename: str = "seddel.pdf",
+    file_mime: str = "application/pdf",
+    raw_body: bytes | None = None,
+    headers: dict[str, str] | None = None,
+    hass_user: object | None = None,
+) -> tuple[int, dict]:
+    """POST a real HTTP multipart payload against an AulaSmartParseUploadView."""
+    app = aiohttp_web.Application(client_max_size=16 * 1024 * 1024)
+    if hass_user is not None:
+        @aiohttp_web.middleware
+        async def _attach_user(req, handler):
+            req["hass_user"] = hass_user
+            return await handler(req)
+
+        app.middlewares.append(_attach_user)
+    app.router.add_post(view.url, view.post)
+    runner = aiohttp_web.AppRunner(app)
+    await runner.setup()
+    site = aiohttp_web.TCPSite(runner, "127.0.0.1", 0)
+    await site.start()
+    try:
+        port = site._server.sockets[0].getsockname()[1]
+        url = f"http://127.0.0.1:{port}{view.url}"
+        async with aiohttp.ClientSession() as session:
+            if raw_body is not None:
+                data = raw_body
+            else:
+                form = aiohttp.FormData()
+                for k, v in (fields or {}).items():
+                    form.add_field(k, v)
+                if file_bytes is not None:
+                    form.add_field(
+                        "file",
+                        file_bytes,
+                        filename=filename,
+                        content_type=file_mime,
+                    )
+                data = form
+            async with session.post(url, data=data, headers=headers) as resp:
+                return resp.status, await resp.json()
+    finally:
+        await runner.cleanup()
+
+
 class TestMetadataAndBlueprints(unittest.TestCase):
     def test_manifests_and_translations_are_valid_json(self) -> None:
         manifest = json.loads((COMP_DIR / "manifest.json").read_text("utf-8"))
@@ -663,7 +736,7 @@ class TestCollectorAndEntities(unittest.TestCase):
 
     def test_platforms_include_binary_sensor_and_button(self) -> None:
         manifest = json.loads((COMP_DIR / "manifest.json").read_text("utf-8"))
-        self.assertEqual(self.const_mod.VERSION, "0.6.5")
+        self.assertEqual(self.const_mod.VERSION, "0.6.6")
         self.assertEqual(manifest["version"], self.const_mod.VERSION)
         for platform in ("sensor", "todo", "calendar", "binary_sensor", "button"):
             self.assertIn(platform, self.const_mod.PLATFORMS)
@@ -1682,6 +1755,7 @@ class TestV050RichDataAndWebSocket(unittest.TestCase):
         self.collector = _load_submodule("aula_collector")
         self.rich_data = _load_submodule("rich_data")
         self.coordinator_mod = _load_submodule("coordinator")
+        self.upload_mod = _load_submodule("upload_view")
         self.ws_mod = _load_submodule("websocket_api")
         self.sensor_mod = _load_submodule("sensor")
         self.todo_mod = _load_submodule("todo")
@@ -2066,24 +2140,38 @@ class TestV050RichDataAndWebSocket(unittest.TestCase):
         hass.data = {self.const.DOMAIN: {entry.entry_id: coord}}
         conn = self._make_fake_conn()
 
-        # 1) Reject > 10 MB base64 cleanly without calling engine
-        huge_b64 = "A" * (self.ws_mod.MAX_UPLOAD_BASE64_BYTES + 4)
-        asyncio.run(self.ws_mod.ws_parse_upload(hass, conn, {
-            "id": 10, "type": "aula_smart/parse_upload", "filename": "huge.pdf",
-            "mime_type": "application/pdf", "content_base64": huge_b64,
-        }))
-        self.assertEqual(conn.errors[10][0], "payload_too_large")
+        # 1) Reject > 10 MB multipart upload cleanly (HTTP 413) without calling engine
+        view = self.upload_mod.AulaSmartParseUploadView(hass)
+        self.assertTrue(view.requires_auth)
+        self.assertEqual(view.url, self.const.UPLOAD_API_PATH)
+        status, body = asyncio.run(
+            _post_multipart(
+                view,
+                fields={"filename": "huge.pdf", "mime_type": "application/pdf"},
+                file_bytes=b"A" * (self.const.MAX_MEDIA_FILE_BYTES + 128),
+                filename="huge.pdf",
+                file_mime="application/pdf",
+            )
+        )
+        self.assertEqual(status, 413)
+        self.assertEqual(body["code"], "payload_too_large")
         self.assertEqual(len(client.parse_calls), 0)
 
-        # 2) Valid upload with data URL prefix delegates to engine WITHOUT saving
-        sample_b64 = "data:image/jpeg;base64," + base64.b64encode(b"fake-jpeg-bytes").decode("ascii")
-        asyncio.run(self.ws_mod.ws_parse_upload(hass, conn, {
-            "id": 11, "type": "aula_smart/parse_upload", "filename": "seddel.jpg",
-            "mime_type": "image/jpeg", "content_base64": sample_b64, "child": "Alma", "title": "Juletur",
-        }))
-        self.assertTrue(conn.results[11]["ok"])
-        self.assertEqual(len(conn.results[11]["draft_actions"]), 1)
-        self.assertEqual(conn.results[11]["draft_actions"][0]["title"], "Husk nissehue til juletur")
+        # 2) Valid multipart upload delegates to engine WITHOUT saving
+        status2, body2 = asyncio.run(
+            _post_multipart(
+                view,
+                fields={"child": "Alma", "title": "Juletur", "filename": "seddel.jpg", "mime_type": "image/jpeg"},
+                file_bytes=b"fake-jpeg-bytes",
+                filename="seddel.jpg",
+                file_mime="image/jpeg",
+            )
+        )
+        self.assertEqual(status2, 200)
+        self.assertTrue(body2["ok"])
+        self.assertEqual(len(body2["draft_actions"]), 1)
+        self.assertEqual(body2["draft_actions"][0]["title"], "Husk nissehue til juletur")
+        self.assertEqual(client.parse_calls[0]["content_base64"], base64.b64encode(b"fake-jpeg-bytes").decode("ascii"))
         self.assertEqual(len(coord.manual_actions), 0)  # NOT saved yet!
 
         # 3) save_draft persists items, triggers refresh, and exposes sleep_today + draft across entities
@@ -2106,10 +2194,17 @@ class TestV050RichDataAndWebSocket(unittest.TestCase):
         self.assertEqual(parent_s.native_value, 1)
         self.assertEqual(len(cal._build_events()), 2)
 
-        # 4) WS command registration is idempotent and registers all 4 commands
+        # 4) WS command registration is idempotent and registers all 3 remaining commands; HTTP view is idempotent
         self.ws_mod.async_register_websocket_commands(hass)
         self.ws_mod.async_register_websocket_commands(hass)
-        self.assertEqual(len(hass._ws_commands), 4)
+        self.assertEqual(len(hass._ws_commands), 3)
+        registered_views = []
+        from types import SimpleNamespace
+        hass.http = SimpleNamespace(register_view=lambda v: registered_views.append(v))
+        self.upload_mod.async_register_upload_view(hass)
+        self.upload_mod.async_register_upload_view(hass)
+        self.assertEqual(len(registered_views), 1)
+        self.assertIsInstance(registered_views[0], self.upload_mod.AulaSmartParseUploadView)
 
     def test_rich_data_shared_calendars_malformed_dates_and_active_day_parity(self) -> None:
         class FakeState:
@@ -2576,6 +2671,7 @@ class TestConfigFlowLifecycleAndEdgeCases(unittest.TestCase):
         self.engine_mod = _load_submodule("engine_client")
         self.collector = _load_submodule("aula_collector")
         self.coord_mod = _load_submodule("coordinator")
+        self.upload_mod = _load_submodule("upload_view")
         self.ws_mod = _load_submodule("websocket_api")
         self.sensor_mod = _load_submodule("sensor")
         self.cal_mod = _load_submodule("calendar")
@@ -2798,6 +2894,9 @@ class TestConfigFlowLifecycleAndEdgeCases(unittest.TestCase):
             async def async_register_static_paths(self, _configs):
                 return None
 
+            def register_view(self, _view):
+                return None
+
         async def _exec(fn, *args):
             return fn(*args)
 
@@ -2893,10 +2992,12 @@ class TestConfigFlowLifecycleAndEdgeCases(unittest.TestCase):
         conn = FakeConn()
         empty_hass = SimpleNamespace(data={})
         asyncio.run(self.ws_mod.ws_get_rich_data(empty_hass, conn, {"id": 1, "type": "aula_smart/get_rich_data"}))
-        asyncio.run(self.ws_mod.ws_parse_upload(empty_hass, conn, {"id": 2, "type": "aula_smart/parse_upload", "filename": "a.pdf", "mime_type": "application/pdf", "content_base64": "QQ=="}))
+        empty_view = self.upload_mod.AulaSmartParseUploadView(empty_hass)
+        st_nc, body_nc = asyncio.run(_post_multipart(empty_view, file_bytes=b"Q"))
+        self.assertEqual((st_nc, body_nc["code"]), (503, "not_configured"))
         asyncio.run(self.ws_mod.ws_save_draft(empty_hass, conn, {"id": 3, "type": "aula_smart/save_draft", "items": []}))
         asyncio.run(self.ws_mod.ws_dismiss_action(empty_hass, conn, {"id": 4, "type": "aula_smart/dismiss_action", "action_id": "x", "dismissed": True}))
-        for mid in (1, 2, 3, 4):
+        for mid in (1, 3, 4):
             self.assertEqual(conn.errors[mid][0], "not_configured")
 
         entry = ConfigEntry("e_ws", data={"children": []})
@@ -2915,15 +3016,30 @@ class TestConfigFlowLifecycleAndEdgeCases(unittest.TestCase):
         coord.async_force_refresh = AsyncMock()
         hass.data = {self.const.DOMAIN: {entry.entry_id: coord}}
 
-        # parse_upload error branches: invalid_base64, empty_file, engine_error
-        asyncio.run(self.ws_mod.ws_parse_upload(hass, conn, {"id": 5, "type": "aula_smart/parse_upload", "filename": "a.pdf", "mime_type": "application/pdf", "content_base64": "!!!not-base64!!!"}))
-        self.assertEqual(conn.errors[5][0], "invalid_base64")
+        # HTTP parse_upload error branches: invalid_content_type, empty_file, oversized Content-Length, engine_error
+        view = self.upload_mod.AulaSmartParseUploadView(hass)
+        st_ct, body_ct = asyncio.run(
+            _post_multipart(view, raw_body=b"{}", headers={"Content-Type": "application/json"})
+        )
+        self.assertEqual((st_ct, body_ct["code"]), (400, "invalid_content_type"))
 
-        asyncio.run(self.ws_mod.ws_parse_upload(hass, conn, {"id": 6, "type": "aula_smart/parse_upload", "filename": "a.pdf", "mime_type": "application/pdf", "content_base64": ""}))
-        self.assertEqual(conn.errors[6][0], "empty_file")
+        st_cl, body_cl = asyncio.run(
+            _post_multipart(
+                view,
+                raw_body=b"x",
+                headers={
+                    "Content-Type": "multipart/form-data; boundary=abc",
+                    "Content-Length": str(view.max_body_size + 1),
+                },
+            )
+        )
+        self.assertEqual((st_cl, body_cl["code"]), (413, "payload_too_large"))
 
-        asyncio.run(self.ws_mod.ws_parse_upload(hass, conn, {"id": 7, "type": "aula_smart/parse_upload", "filename": "a.pdf", "mime_type": "application/pdf", "content_base64": base64.b64encode(b"ok").decode("ascii")}))
-        self.assertEqual(conn.errors[7][0], "engine_error")
+        st_empty, body_empty = asyncio.run(_post_multipart(view, file_bytes=b""))
+        self.assertEqual((st_empty, body_empty["code"]), (400, "empty_file"))
+
+        st_eng, body_eng = asyncio.run(_post_multipart(view, file_bytes=b"ok"))
+        self.assertEqual((st_eng, body_eng["code"]), (502, "engine_error"))
 
         # save_draft caps: > MAX_DRAFT_ITEMS -> too_many_items; long fields truncated; bool/garbage amount rejected
         too_many = [{"title": f"Item {i}"} for i in range(self.const.MAX_DRAFT_ITEMS + 1)]
@@ -4129,6 +4245,7 @@ class TestDaycareMultiChildAndFeedbackFlow(unittest.TestCase):
         init_mod = _load_submodule("__init__")
         cf_mod = _load_submodule("config_flow")
         ws_mod = _load_submodule("websocket_api")
+        upload_mod = _load_submodule("upload_view")
         coord_mod = _load_submodule("coordinator")
         const_mod = _load_submodule("const")
         engine_mod = _load_submodule("engine_client")
@@ -4192,6 +4309,9 @@ class TestDaycareMultiChildAndFeedbackFlow(unittest.TestCase):
 
         class _FakeHttp:
             async def async_register_static_paths(self, _cfgs):
+                return None
+
+            def register_view(self, _view):
                 return None
 
         # 3a) Legacy dict hass.data["lovelace"] with loaded=False
@@ -4353,40 +4473,33 @@ class TestDaycareMultiChildAndFeedbackFlow(unittest.TestCase):
         ws_hass.data[const_mod.DOMAIN] = {entry.entry_id: ws_coord}
 
         # Oversized upload must fail BEFORE calling executor
-        asyncio.run(
-            ws_mod.ws_parse_upload(
-                ws_hass,
-                ws_conn,
-                {
-                    "id": 101,
-                    "type": "aula_smart/parse_upload",
-                    "filename": "big.pdf",
-                    "mime_type": "application/pdf",
-                    "content_base64": "A" * (ws_mod.MAX_UPLOAD_BASE64_BYTES + 1),
-                },
+        ws_view = upload_mod.AulaSmartParseUploadView(ws_hass)
+        st_big, body_big = asyncio.run(
+            _post_multipart(
+                ws_view,
+                fields={"filename": "big.pdf", "mime_type": "application/pdf"},
+                file_bytes=b"A" * (const_mod.MAX_MEDIA_FILE_BYTES + 128),
+                filename="big.pdf",
+                file_mime="application/pdf",
             )
         )
-        self.assertEqual(ws_conn.errors[101][0], "payload_too_large")
+        self.assertEqual((st_big, body_big["code"]), (413, "payload_too_large"))
         self.assertEqual(len(executor_calls), 0)
 
-        # Valid base64 offloads decode to executor and redacts engine_url from error message
-        asyncio.run(
-            ws_mod.ws_parse_upload(
-                ws_hass,
-                ws_conn,
-                {
-                    "id": 102,
-                    "type": "aula_smart/parse_upload",
-                    "filename": "slip.pdf",
-                    "mime_type": "application/pdf",
-                    "content_base64": base64.b64encode(b"sample").decode("ascii"),
-                },
+        # Valid upload offloads base64+MIME prep to executor and redacts engine_url from error message
+        st_ok_err, body_ok_err = asyncio.run(
+            _post_multipart(
+                ws_view,
+                fields={"filename": "slip.pdf", "mime_type": "application/pdf"},
+                file_bytes=b"sample",
+                filename="slip.pdf",
+                file_mime="application/pdf",
             )
         )
         self.assertEqual(len(executor_calls), 1)
-        self.assertEqual(ws_conn.errors[102][0], "engine_error")
-        self.assertNotIn("internal-secret-host", ws_conn.errors[102][1])
-        self.assertIn("connection_error", ws_conn.errors[102][1])
+        self.assertEqual((st_ok_err, body_ok_err["code"]), (502, "engine_error"))
+        self.assertNotIn("internal-secret-host", body_ok_err["error"])
+        self.assertIn("connection_error", body_ok_err["error"])
 
         # ws_get_rich_data redacts raw internal exception details
         with patch.object(ws_mod, "async_collect_rich_data", AsyncMock(side_effect=RuntimeError("secret://internal"))):
@@ -4430,6 +4543,7 @@ class TestDaycareMultiChildAndFeedbackFlow(unittest.TestCase):
         sensor_mod = _load_submodule("sensor")
         sh_mod = _load_submodule("sensor_helpers")
         ws_mod = _load_submodule("websocket_api")
+        upload_mod = _load_submodule("upload_view")
 
         # 1) Dead constants removed from const.py
         self.assertFalse(hasattr(const_mod, "CONF_ENABLE_ATTACHMENTS"))
@@ -4590,7 +4704,7 @@ class TestDaycareMultiChildAndFeedbackFlow(unittest.TestCase):
         self.assertNotIn("secret-internal-engine", str(ai_err_ctx.exception))
         self.assertIn("connection_error", str(ai_err_ctx.exception))
 
-        # 6) ws_parse_upload passes content_base64 directly (no re-encode) and redacts warning log
+        # 6) HTTP upload view encodes bytes off-loop to content_base64 and redacts warning log
         doc_kwargs: list[dict] = []
 
         class _WSClient:
@@ -4603,40 +4717,27 @@ class TestDaycareMultiChildAndFeedbackFlow(unittest.TestCase):
             data={},
             async_add_executor_job=lambda fn, *args: asyncio.sleep(0, result=fn(*args)),
         )
-        class _WSConn:
-            def __init__(self):
-                self.results = {}
-                self.errors = {}
-
-            def send_result(self, mid, payload=None):
-                self.results[mid] = payload
-
-            def send_error(self, mid, code, message):
-                self.errors[mid] = (code, message)
-
         ws_coord = coord_mod.AulaSmartCoordinator(ws_hass, entry, _WSClient())
         ws_hass.data[const_mod.DOMAIN] = {entry.entry_id: ws_coord}
-        ws_conn = _WSConn()
-        raw_b64 = base64.b64encode(b"pdf-sample").decode("ascii")
-        with self.assertLogs(ws_mod._LOGGER, level="WARNING") as ws_logs:
-            asyncio.run(
-                ws_mod.ws_parse_upload(
-                    ws_hass,
-                    ws_conn,
-                    {
-                        "id": 901,
-                        "type": "aula_smart/parse_upload",
-                        "filename": "seddel.pdf",
-                        "mime_type": "application/pdf",
-                        "content_base64": raw_b64,
-                    },
+        ws_view = upload_mod.AulaSmartParseUploadView(ws_hass)
+        raw_bytes = b"pdf-sample"
+        raw_b64 = base64.b64encode(raw_bytes).decode("ascii")
+        with self.assertLogs(upload_mod._LOGGER, level="WARNING") as ws_logs:
+            st_901, body_901 = asyncio.run(
+                _post_multipart(
+                    ws_view,
+                    fields={"filename": "seddel.pdf", "mime_type": "application/pdf"},
+                    file_bytes=raw_bytes,
+                    filename="seddel.pdf",
+                    file_mime="application/pdf",
                 )
             )
         self.assertEqual(len(doc_kwargs), 1)
         self.assertEqual(doc_kwargs[0].get("content_base64"), raw_b64)
         self.assertNotIn("content_bytes", doc_kwargs[0])
         self.assertNotIn("secret-internal-engine", "\n".join(ws_logs.output))
-        self.assertIn("timeout", ws_conn.errors[901][1])
+        self.assertEqual(st_901, 502)
+        self.assertIn("timeout", body_901["error"])
 
     def test_hardening_probatio_selectors_and_shape(self) -> None:
         from types import SimpleNamespace
@@ -4831,18 +4932,23 @@ class TestDaycareMultiChildAndFeedbackFlow(unittest.TestCase):
         sensor_h = _load_submodule("sensor_helpers")
         storage_h = _load_submodule("storage_helpers")
         ws_mod = _load_submodule("websocket_api")
+        upload_mod = _load_submodule("upload_view")
         init_mod = _load_submodule("__init__")
         engine_mod = _load_submodule("engine_client")
 
-        # 1) URI scheme allowlist across all 3 backend helpers
+        # 1) URI scheme allowlist across draft/WS helpers; compact_item omits phone fields completely
         for bad in ("javascript:alert(1)", "data:text/html,<script>", "vbscript:msgbox(1)", "tel:+4520304050"):
             self.assertIsNone(slug_mod.sanitize_sms_href(bad))
-            self.assertIsNone(sensor_h.compact_item({"id": "1", "title": "x", "smsRsvpHref": bad}, {})["sms_rsvp_href"])
+            compact = sensor_h.compact_item({"id": "1", "title": "x", "rsvpPhone": "+4520304050", "smsRsvpHref": bad}, {})
+            self.assertNotIn("rsvp_phone", compact)
+            self.assertNotIn("sms_rsvp_href", compact)
             self.assertIsNone(storage_h.normalize_confirmed_draft_items([{"title": "x", "smsRsvpHref": bad}], today_iso="2026-12-19")[0]["smsRsvpHref"])
             self.assertIsNone(ws_mod._draft_action_view({"id": "1", "title": "x", "smsRsvpHref": bad})["sms_rsvp_href"])
         good_sms = "sms:+4520304050?body=Ja"
         self.assertEqual(slug_mod.sanitize_sms_href(good_sms), good_sms)
-        self.assertEqual(sensor_h.compact_item({"id": "1", "title": "x", "smsRsvpHref": good_sms}, {})["sms_rsvp_href"], good_sms)
+        compact_good = sensor_h.compact_item({"id": "1", "title": "x", "rsvpPhone": "+4520304050", "smsRsvpHref": good_sms}, {})
+        self.assertNotIn("rsvp_phone", compact_good)
+        self.assertNotIn("sms_rsvp_href", compact_good)
 
         # 2) Link-local / unspecified / multicast blocked, loopback & hostnames allowed
         for bad_url in (
@@ -4876,7 +4982,7 @@ class TestDaycareMultiChildAndFeedbackFlow(unittest.TestCase):
         self.assertIs(captured_kwargs.get("allow_redirects"), False)
         self.assertIn("HTTP 307", str(redir_ctx.exception))
 
-        # 4) ws_parse_upload enforces concurrency lock & cooldown + clear_upload_throttle resets
+        # 4) HTTP upload view enforces concurrency lock & cooldown + clear_upload_throttle resets
         class _SlowParseClient:
             def __init__(self):
                 self.started = asyncio.Event()
@@ -4889,15 +4995,6 @@ class TestDaycareMultiChildAndFeedbackFlow(unittest.TestCase):
                 await self.release.wait()
                 return {"ok": True, "extraction": {}, "actions": []}
 
-        class _WSConn:
-            def __init__(self):
-                self.results = {}
-                self.errors = {}
-            def send_result(self, mid, payload=None):
-                self.results[mid] = payload
-            def send_error(self, mid, code, message):
-                self.errors[mid] = (code, message)
-
         async def _run_exec(fn, *args):
             return fn(*args)
 
@@ -4906,24 +5003,43 @@ class TestDaycareMultiChildAndFeedbackFlow(unittest.TestCase):
         slow_client = _SlowParseClient()
         coord = coord_mod.AulaSmartCoordinator(hass, entry, slow_client)
         hass.data = {const_mod.DOMAIN: {entry.entry_id: coord}}
-        conn = _WSConn()
-        b64 = base64.b64encode(b"ok").decode("ascii")
-        msg = lambda mid: {"id": mid, "type": "aula_smart/parse_upload", "filename": "a.pdf", "mime_type": "application/pdf", "content_base64": b64}
+        view = upload_mod.AulaSmartParseUploadView(hass)
 
         async def _run_throttle():
-            t1 = asyncio.create_task(ws_mod.ws_parse_upload(hass, conn, msg(1)))
-            await slow_client.started.wait()
-            await ws_mod.ws_parse_upload(hass, conn, msg(2))
-            slow_client.release.set()
-            await t1
-            # Immediately after completion -> cooldown rejects rapid retry
-            await ws_mod.ws_parse_upload(hass, conn, msg(3))
-            ws_mod.clear_upload_throttle(hass, entry.entry_id)
+            app = aiohttp_web.Application(client_max_size=16 * 1024 * 1024)
+            app.router.add_post(view.url, view.post)
+            runner = aiohttp_web.AppRunner(app)
+            await runner.setup()
+            site = aiohttp_web.TCPSite(runner, "127.0.0.1", 0)
+            await site.start()
+            try:
+                port = site._server.sockets[0].getsockname()[1]
+                url = f"http://127.0.0.1:{port}{view.url}"
 
-        asyncio.run(_run_throttle())
-        self.assertEqual(conn.errors[2][0], "upload_in_progress")
-        self.assertEqual(conn.errors[3][0], "rate_limited")
-        self.assertTrue(conn.results[1]["ok"])
+                async def _send():
+                    form = aiohttp.FormData()
+                    form.add_field("file", b"ok", filename="a.pdf", content_type="application/pdf")
+                    async with aiohttp.ClientSession() as session:
+                        async with session.post(url, data=form) as resp:
+                            return resp.status, await resp.json()
+
+                t1 = asyncio.create_task(_send())
+                await slow_client.started.wait()
+                r2 = await _send()
+                slow_client.release.set()
+                r1 = await t1
+                # Immediately after completion -> cooldown rejects rapid retry
+                r3 = await _send()
+                upload_mod.clear_upload_throttle(hass, entry.entry_id)
+                return r1, r2, r3
+            finally:
+                await runner.cleanup()
+
+        (st1, b1), (st2, b2), (st3, b3) = asyncio.run(_run_throttle())
+        self.assertEqual((st2, b2["code"]), (429, "upload_in_progress"))
+        self.assertEqual((st3, b3["code"]), (429, "rate_limited"))
+        self.assertEqual(st1, 200)
+        self.assertTrue(b1["ok"])
         self.assertEqual(slow_client.calls, 1)
 
         # 5) async_remove_entry removes persisted Store
@@ -5172,6 +5288,7 @@ class TestDaycareMultiChildAndFeedbackFlow(unittest.TestCase):
         storage_h = _load_submodule("storage_helpers")
         sensor_h = _load_submodule("sensor_helpers")
         ws_mod = _load_submodule("websocket_api")
+        upload_mod = _load_submodule("upload_view")
         collector = _load_submodule("aula_collector")
 
         for bad_href in (
@@ -5196,12 +5313,11 @@ class TestDaycareMultiChildAndFeedbackFlow(unittest.TestCase):
                 ],
                 bad_href,
             )
-            self.assertIsNone(
-                sensor_h.compact_item({"id": "a1", "title": "Fødselsdag", "sms_rsvp_href": bad_href}, {})[
-                    "sms_rsvp_href"
-                ],
-                bad_href,
+            compact_bad = sensor_h.compact_item(
+                {"id": "a1", "title": "Fødselsdag", "rsvpPhone": "+4512345678", "sms_rsvp_href": bad_href}, {}
             )
+            self.assertNotIn("rsvp_phone", compact_bad)
+            self.assertNotIn("sms_rsvp_href", compact_bad)
 
         valid_sms = "sms:+4512345678?body=Ja%20tak"
         self.assertEqual(slug_mod.validate_sms_href(valid_sms), valid_sms)
@@ -5218,12 +5334,11 @@ class TestDaycareMultiChildAndFeedbackFlow(unittest.TestCase):
             ],
             valid_sms,
         )
-        self.assertEqual(
-            sensor_h.compact_item({"id": "a1", "title": "Fødselsdag", "sms_rsvp_href": valid_sms}, {})[
-                "sms_rsvp_href"
-            ],
-            valid_sms,
+        compact_valid = sensor_h.compact_item(
+            {"id": "a1", "title": "Fødselsdag", "rsvpPhone": "+4512345678", "sms_rsvp_href": valid_sms}, {}
         )
+        self.assertNotIn("rsvp_phone", compact_valid)
+        self.assertNotIn("sms_rsvp_href", compact_valid)
 
         # Mid-block co-teacher overlays (PÆD / Støt / TIMA) inside a double lesson or coalesced main blocks
         consolidated = collector._consolidate_day_lessons(
@@ -5365,6 +5480,178 @@ class TestDaycareMultiChildAndFeedbackFlow(unittest.TestCase):
             self.assertEqual((bs_child_v["active_day"], bs_child_v["active_day_label"]), ("2026-12-16", "Onsdag 16/12"))
         finally:
             dt_mod.now = orig_now
+
+    def test_phone_masking_entity_privacy_and_rich_data_rsvp_contacts(self) -> None:
+        from types import SimpleNamespace
+        from homeassistant.config_entries import ConfigEntry
+
+        slug_mod = _load_submodule("slug_helpers")
+        sensor_mod = _load_submodule("sensor")
+        cal_mod = _load_submodule("calendar")
+        todo_mod = _load_submodule("todo")
+        collector = _load_submodule("aula_collector")
+        rich_mod = _load_submodule("rich_data")
+
+        # 1) All common Danish/intl/URI phone formats masked
+        for raw in (
+            "Svar til 20304050 senest fredag",
+            "SMS 20 30 40 50",
+            "Ring 20-30-40-50",
+            "Tlf: 20.30.40.50",
+            "Kontakt 2030 4050",
+            "SMS +45 20 30 40 50",
+            "Ring 0045 20304050",
+            "Skriv til (+45) 20 30 40 50",
+            "Svensk kontakt +46 70 123 45 67",
+            "Link sms:+4520304050?body=Ja%20tak",
+            "Ring tel:20304050",
+        ):
+            masked = slug_mod.mask_phone_numbers(raw)
+            self.assertIn(slug_mod.PHONE_MASK, masked, raw)
+            self.assertNotIn("20304050", masked.replace(" ", "").replace("-", "").replace(".", ""), raw)
+            self.assertNotIn("701234567", masked.replace(" ", ""), raw)
+
+        # Explicit known_phone catches non-standard spacing, short numbers, and +45 prefix cleanly
+        self.assertNotIn("123456", slug_mod.mask_phone_numbers("Kontakt 12 34 56", known_phone="123456"))
+        self.assertEqual(
+            slug_mod.mask_phone_numbers("SMS til +45 20 30 40 50", known_phone="+4520304050"),
+            f"SMS til {slug_mod.PHONE_MASK}",
+        )
+
+        # Masking happens BEFORE truncation at char 200 (no half-leaked phone digits)
+        long_quote = ("a" * 196) + "20304050"
+        action_trunc = {
+            "id": "trunc1",
+            "child": "Emil",
+            "date": "2026-12-14",
+            "title": "Tur",
+            "quote": long_quote,
+        }
+        compact_trunc = _load_submodule("sensor_helpers").compact_item(action_trunc, {})
+        self.assertLessEqual(len(compact_trunc["quote"]), 200)
+        self.assertNotIn("2030", compact_trunc["quote"])
+
+        # 2) Dates, times, MobilePay boxes, amounts, postcodes & URL numeric paths preserved
+        for safe_text in (
+            "Frist 2026-12-28 kl. 08:00-13:15",
+            "Dato 14.12.2026 eller 14/12/2026",
+            "Skole 08.00-13.15",
+            "MobilePay Box 1234AB (554433) · 1.250 kr.",
+            "Skolegade 12, 8000 Aarhus",
+            "Se https://example.invalid/12345678",
+        ):
+            self.assertEqual(slug_mod.mask_phone_numbers(safe_text), safe_text, safe_text)
+
+        # 3) Zero raw phone digits across sensors, calendar, todo & child status; WS rich_data preserves RSVP
+        active_action = {
+            "id": "rsvp_1",
+            "child": "Emil",
+            "date": "2026-12-14",
+            "deadline": "2026-12-12",
+            "type": "svarfrist",
+            "stream": "parent_task",
+            "completionKind": "udfoert",
+            "title": "Svar til 20304050",
+            "timePlace": "Skolegården (tlf 20 30 40 50)",
+            "rsvpPhone": "+4520304050",
+            "smsRsvpHref": "sms:+4520304050?body=Ja%20tak",
+            "mobilePayBox": "1234AB",
+            "amountDkk": 50,
+            "quote": "Giv besked på SMS 20 30 40 50 senest fredag.",
+        }
+        dismissed_action = {
+            "id": "rsvp_old",
+            "child": "Emil",
+            "date": "2026-12-15",
+            "type": "svarfrist",
+            "stream": "parent_task",
+            "title": "Skjult opgave",
+            "rsvpPhone": "+4599887766",
+            "smsRsvpHref": "sms:+4599887766",
+        }
+        bad_action = {
+            "id": "rsvp_bad",
+            "child": "Emil",
+            "date": "2026-12-16",
+            "type": "svarfrist",
+            "stream": "parent_task",
+            "title": "Ugyldig link",
+            "smsRsvpHref": "javascript:alert(1)",
+        }
+        entry = ConfigEntry("e_priv")
+        coord = SimpleNamespace(
+            completed_ids={},
+            dismissed_ids={"rsvp_old": "2026-12-10"},
+            children_cfg=[],
+            _opt=lambda _k, d=None: d,
+            data={
+                "today": "2026-12-11",
+                "activeDay": "2026-12-11",
+                "actions": [active_action, dismissed_action, bad_action],
+                "husk": [active_action],
+                "parentTasks": [active_action],
+                "postSummaries": [
+                    {
+                        "id": "post_1",
+                        "title": "Ring på 20 30 40 50",
+                        "summary": "Kontakt lærer på +45 20 30 40 50",
+                        "reason": "sms:20304050",
+                        "relevant": True,
+                    }
+                ],
+            },
+        )
+        for sensor_cls in (
+            sensor_mod.AulaFamilyHuskSensor,
+            sensor_mod.AulaParentTasksSensor,
+            sensor_mod.AulaPostsSummarySensor,
+        ):
+            attrs = sensor_cls(coord, entry).extra_state_attributes
+            blob = json.dumps(attrs, ensure_ascii=False)
+            self.assertNotIn("20304050", blob.replace(" ", ""))
+            self.assertNotIn("rsvp_phone", blob)
+            self.assertNotIn("sms_rsvp_href", blob)
+            self.assertNotIn("sms:", blob.lower())
+
+        cal = cal_mod.AulaSmartCalendar(coord, entry)
+        ev = cal._build_events()[0]
+        for field in (ev.summary, ev.description or "", ev.location or ""):
+            self.assertNotIn("20304050", field.replace(" ", ""))
+            self.assertNotIn("RSVP tlf", field)
+
+        todo_item = todo_mod.AulaParentTasksTodo(coord, entry).todo_items[0]
+        for field in (todo_item.summary, todo_item.description or ""):
+            self.assertNotIn("20304050", field.replace(" ", ""))
+            self.assertNotIn("SMS/Tlf", field)
+
+        class _FakeStates:
+            def get(self, eid):
+                return SimpleNamespace(
+                    entity_id=eid,
+                    state="Kommet",
+                    attributes={"comment": "Ring far på 20 30 40 50"},
+                )
+
+            def async_all(self, _d=None):
+                return []
+
+        hass = SimpleNamespace(states=_FakeStates())
+        statuses = collector.collect_children_status(
+            hass,
+            [{"name": "Emil", "sensor_entity_id": "sensor.emil", "calendar_entity_id": "", "institution_type": "school"}],
+        )
+        self.assertNotIn("20304050", (statuses[0]["comment"] or "").replace(" ", ""))
+
+        rich = asyncio.run(rich_mod.async_collect_rich_data(hass, coord))
+        self.assertEqual(
+            rich["rsvp_contacts"],
+            {
+                "rsvp_1": {
+                    "rsvp_phone": "+4520304050",
+                    "sms_rsvp_href": "sms:+4520304050?body=Ja%20tak",
+                }
+            },
+        )
 
 
 if __name__ == "__main__":

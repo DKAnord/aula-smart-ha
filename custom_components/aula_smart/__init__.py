@@ -37,7 +37,8 @@ from .const import (
 from .coordinator import AulaSmartCoordinator
 from .diagnostics import sanitize_last_error
 from .engine_client import AulaLocalEngineClient, EngineConnectionError
-from .websocket_api import async_register_websocket_commands, clear_upload_throttle
+from .upload_view import async_register_upload_view, clear_upload_throttle
+from .websocket_api import async_register_websocket_commands
 
 _LOGGER = logging.getLogger(__name__)
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
@@ -58,10 +59,11 @@ def _active_platforms(*, engine_only: bool = False) -> list[str]:
 
 
 async def async_setup(hass: HomeAssistant, config: dict[str, Any]) -> bool:
-    """Register bundled Lovelace card static path, WS API, and services."""
+    """Register bundled Lovelace card static path, HTTP upload view, WS API, and services."""
     hass.data.setdefault(DOMAIN, {})
     await _async_register_frontend_card(hass)
     _register_services(hass)
+    async_register_upload_view(hass)
     async_register_websocket_commands(hass)
     return True
 
@@ -71,6 +73,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     hass.data.setdefault(DOMAIN, {})
     await _async_register_frontend_card(hass)
     _register_services(hass)
+    async_register_upload_view(hass)
     async_register_websocket_commands(hass)
 
     engine_url = str(entry.data[CONF_ENGINE_URL]).rstrip("/")

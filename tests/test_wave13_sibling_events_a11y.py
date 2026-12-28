@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import base64
 import tempfile
 from pathlib import Path
 import sys
@@ -24,6 +23,7 @@ class TestWave13SiblingEventsAndGuards(unittest.TestCase):
         cls.const_mod = base_tests._load_submodule("const")
         cls.ai_mod = base_tests._load_submodule("ai_task")
         cls.todo_mod = base_tests._load_submodule("todo")
+        cls.upload_mod = base_tests._load_submodule("upload_view")
         cls.ws_mod = base_tests._load_submodule("websocket_api")
         cls.coord_mod = base_tests._load_submodule("coordinator")
         cls.init_mod = base_tests._load_submodule("__init__")
@@ -76,8 +76,8 @@ class TestWave13SiblingEventsAndGuards(unittest.TestCase):
         coord.async_set_dismissed.assert_any_await("act_ok", True)
         coord.async_set_dismissed.assert_any_await(exact_max, True)
 
-    def test_onnx_gate_forwarded_to_parse_services_and_ws_upload(self) -> None:
-        """CONF_USE_ONNX_GATE is forwarded in parse_text, parse_media, and ws_parse_upload."""
+    def test_onnx_gate_forwarded_to_parse_services_and_http_upload(self) -> None:
+        """CONF_USE_ONNX_GATE is forwarded in parse_text, parse_media, and HTTP parse_upload."""
         parse_text_calls: list[dict] = []
         parse_doc_calls: list[dict] = []
 
@@ -141,26 +141,19 @@ class TestWave13SiblingEventsAndGuards(unittest.TestCase):
             self.assertEqual(len(parse_doc_calls), 1)
             self.assertIs(parse_doc_calls[0]["use_onnx_gate"], True)
 
-            sent_results: list[tuple[int, dict]] = []
-            conn = SimpleNamespace(
-                user=SimpleNamespace(id="u_onnx"),
-                send_result=lambda mid, res: sent_results.append((mid, res)),
-                send_error=lambda mid, code, msg: self.fail(f"Unexpected WS error {code}: {msg}"),
-            )
-            asyncio.run(
-                self.ws_mod.ws_parse_upload(
-                    hass,
-                    conn,
-                    {
-                        "id": 99,
-                        "type": "aula_smart/parse_upload",
-                        "filename": "slip.pdf",
-                        "mime_type": "application/pdf",
-                        "content_base64": base64.b64encode(b"%PDF-1.4").decode("ascii"),
-                    },
+            view = self.upload_mod.AulaSmartParseUploadView(hass)
+            st, body = asyncio.run(
+                base_tests._post_multipart(
+                    view,
+                    fields={"filename": "slip.pdf", "mime_type": "application/pdf"},
+                    file_bytes=b"%PDF-1.4",
+                    filename="slip.pdf",
+                    file_mime="application/pdf",
+                    hass_user=SimpleNamespace(id="u_onnx"),
                 )
             )
-            self.assertEqual(len(sent_results), 1)
+            self.assertEqual(st, 200)
+            self.assertTrue(body["ok"])
             self.assertEqual(len(parse_doc_calls), 2)
             self.assertIs(parse_doc_calls[1]["use_onnx_gate"], True)
 

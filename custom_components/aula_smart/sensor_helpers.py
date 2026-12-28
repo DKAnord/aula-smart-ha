@@ -22,7 +22,7 @@ from .active_window import (
     safe_iso_date as safe_iso_date,
 )
 from .const import DOMAIN, MAX_SENSOR_ATTR_BYTES, VERSION
-from .slug_helpers import validate_sms_href
+from .slug_helpers import mask_phone_numbers
 
 _ITEM_LIST_KEYS = ("items", "today_items", "tomorrow_items", "active_day_items", "active_items")
 _LESSON_KEYS = ("today_lessons", "tomorrow_lessons", "active_lessons")
@@ -41,8 +41,10 @@ def device_info(entry: ConfigEntry) -> DeviceInfo:
 
 
 def compact_item(action: dict[str, Any], completed_ids: dict[str, str]) -> dict[str, Any]:
-    """Build a Recorder-friendly (<16 KB total) structured dict for dashboards."""
+    """Build a Recorder-friendly (<16 KB total), phone-free dict for dashboards."""
     aid = str(action.get("id") or "")
+    raw_phone = action.get("rsvpPhone") or action.get("rsvp_phone")
+    raw_time_place = action.get("timePlace")
     return {
         "id": aid,
         "child": action.get("child") or "",
@@ -51,13 +53,15 @@ def compact_item(action: dict[str, Any], completed_ids: dict[str, str]) -> dict[
         "type": action.get("type") or "husk",
         "stream": action.get("stream") or "kid_packing",
         "completion_kind": action.get("completionKind") or "pakket",
-        "title": str(action.get("title") or "")[:140],
-        "time_place": action.get("timePlace"),
-        "rsvp_phone": action.get("rsvpPhone"),
+        "title": mask_phone_numbers(action.get("title") or "", known_phone=raw_phone)[:140],
+        "time_place": (
+            mask_phone_numbers(raw_time_place, known_phone=raw_phone)
+            if raw_time_place
+            else None
+        ),
         "mobilepay_box": action.get("mobilePayBox"),
         "amount_dkk": action.get("amountDkk"),
-        "sms_rsvp_href": validate_sms_href(action.get("smsRsvpHref") or action.get("sms_rsvp_href")),
-        "quote": str(action.get("quote") or "")[:200],
+        "quote": mask_phone_numbers(action.get("quote") or "", known_phone=raw_phone)[:200],
         "source": action.get("source") or "prose",
         "completed": aid in completed_ids,
     }
@@ -68,8 +72,8 @@ def compact_post(post: dict[str, Any]) -> dict[str, Any]:
     out: dict[str, Any] = {
         "id": str(post.get("id") or "")[:128],
         "kind": str(post.get("kind") or "post")[:24],
-        "title": str(post.get("title") or "")[:140],
-        "summary": str(post.get("summary") or "")[:240],
+        "title": mask_phone_numbers(post.get("title") or "")[:140],
+        "summary": mask_phone_numbers(post.get("summary") or "")[:240],
         "relevant": bool(post.get("relevant", False)),
     }
     if post.get("publishedAt"):
@@ -77,7 +81,7 @@ def compact_post(post: dict[str, Any]) -> dict[str, Any]:
     if post.get("child"):
         out["child"] = str(post["child"])[:60]
     if post.get("reason"):
-        out["reason"] = str(post["reason"])[:120]
+        out["reason"] = mask_phone_numbers(post["reason"])[:120]
     if "actionCount" in post:
         out["actionCount"] = int(post.get("actionCount") or 0)
     return out
@@ -180,7 +184,7 @@ def _shrink_item(item: dict[str, Any], quote_len: int, aggressive: bool = False)
     elif "quote" in shrunk:
         shrunk["quote"] = str(shrunk["quote"])[:quote_len]
     if aggressive:
-        for drop_k in ("sms_rsvp_href", "time_place", "reason", "quote"):
+        for drop_k in ("time_place", "reason", "quote"):
             shrunk.pop(drop_k, None)
         if "title" in shrunk:
             shrunk["title"] = str(shrunk["title"])[:80]

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 DOMAIN = "aula_smart"
-VERSION = "0.6.5"
+VERSION = "0.6.6"
 
 PLATFORMS = ["sensor", "todo", "calendar", "binary_sensor", "button"]
 
@@ -40,6 +40,7 @@ ALL_GEAR_RULES = {
 }
 
 CARD_URL_PATH = f"/{DOMAIN}/aula-smart-card.js"
+UPLOAD_API_PATH = f"/api/{DOMAIN}/parse_upload"
 STORAGE_VERSION = 1
 MAX_NOTES_STORED = 24
 COMPLETED_RETENTION_DAYS = 14

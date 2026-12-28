@@ -19,12 +19,13 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from .const import DOMAIN, MAX_ACTION_ID_LENGTH
 from .coordinator import AulaSmartCoordinator
 from .sensor_helpers import device_info, prefix_child_title
-from .slug_helpers import iter_unique_child_names
+from .slug_helpers import iter_unique_child_names, mask_phone_numbers
 
 
 def _action_to_todo(action: dict[str, Any], completed_ids: dict[str, str]) -> TodoItem:
     aid = str(action.get("id") or "").strip()
-    title = str(action.get("title") or "Husk")
+    raw_phone = action.get("rsvpPhone") or action.get("rsvp_phone")
+    title = mask_phone_numbers(action.get("title") or "Husk", known_phone=raw_phone)
     child = str(action.get("child") or "").strip()
     summary = prefix_child_title(child, title)
     raw_due = action.get("deadline") or action.get("date")
@@ -36,17 +37,25 @@ def _action_to_todo(action: dict[str, Any], completed_ids: dict[str, str]) -> To
             due_date = None
 
     desc_parts: list[str] = []
-    if action.get("timePlace"):
-        desc_parts.append(f"Tid/sted: {action['timePlace']}")
+    time_place = (
+        mask_phone_numbers(action["timePlace"], known_phone=raw_phone).strip()
+        if action.get("timePlace")
+        else ""
+    )
+    if time_place:
+        desc_parts.append(f"Tid/sted: {time_place}")
     if action.get("mobilePayBox"):
         amt = f" ({action['amountDkk']} kr.)" if action.get("amountDkk") else ""
         desc_parts.append(f"MobilePay Box: {action['mobilePayBox']}{amt}")
     elif action.get("amountDkk"):
         desc_parts.append(f"Beløb: {action['amountDkk']} kr.")
-    if action.get("rsvpPhone"):
-        desc_parts.append(f"SMS/Tlf: {action['rsvpPhone']}")
-    if action.get("quote"):
-        desc_parts.append(f"Kilde: {action['quote']}")
+    quote = (
+        mask_phone_numbers(action["quote"], known_phone=raw_phone).strip()
+        if action.get("quote")
+        else ""
+    )
+    if quote:
+        desc_parts.append(f"Kilde: {quote}")
 
     return TodoItem(
         uid=aid,

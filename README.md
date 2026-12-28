@@ -85,7 +85,7 @@ Du behøver **ikke** bruge det medfølgende custom card. Integrationen opretter 
 | `binary_sensor.aula_smart_local_klar_til_skole_<barn>` | `on`, når barnets skoletaske er klar | `child`, `percent_ready`, `remaining_active`, `total_active`, `active_day_label`, `summary`, `source_unavailable` |
 | `todo.aula_smart_local_pakkeliste` | Samlet afkrydsbar pakkeliste (alle børn) | Direkte klar i HA's indbyggede `todo-list`-kort - synkroniserer afkrydsning med alle sensorer og børnelister |
 | `todo.aula_smart_local_pakkeliste_<barn>` | Afkrydsbar pakkeliste pr. barn | Direkte klar i HA To-Do (husker afkrydsning og skjulte punkter på tværs af opdateringer; danske `æ/ø/å` normaliseres som `ae/o/a`, f.eks. `Søren` -> `_soren`, `Åse` -> `_ase`) |
-| `todo.aula_smart_local_foraeldreopgaver` | Afkrydsbar forældreopgaveliste | Med frist, MobilePay Box, SMS-nummer og kildecitat |
+| `todo.aula_smart_local_foraeldreopgaver` | Afkrydsbar forældreopgaveliste | Med frist, MobilePay Box og kildecitat |
 | `calendar.aula_smart_local_skolekalender` | Indbygget HA-kalender | Ture, deadlines, fødselsdage og skemaændringer (0 synk-scripts, 0 dubletter) |
 | `button.aula_smart_local_opdater_nu` | Knap (`mdi:refresh`) | 1-klik øjeblikkelig lokal genanalyse |
 | `ai_task.aula_smart_local_lokal_skole_parser` | Lokal `ai_task`-entitet (HA 2025.8+) | Kan vælges i HA's `ai_task.generate_data` i automationer, scripts og andre integrationer til lokal dansk tekstanalyse og PDF-/billed-OCR - 0 cloud-AI |
@@ -94,7 +94,7 @@ Du behøver **ikke** bruge det medfølgende custom card. Integrationen opretter 
 
 ---
 
-## Dashboard-kortet `custom:aula-smart-card` (v0.6.5)
+## Dashboard-kortet `custom:aula-smart-card` (v0.6.6)
 
 Kortet registreres automatisk ved opstart på integrationens egen statiske sti (`/aula_smart/aula-smart-card.js`, rører ikke `/config/www/`), understøtter HA Sections auto-højde og kan tilpasses direkte via **Visual Card Editor** i Home Assistant UI uden YAML.
 
@@ -129,7 +129,7 @@ Kortet registreres automatisk ved opstart på integrationens egen statiske sti (
   - `show_search` - lokal hurtigsøgning (`🔍`)
   - `show_completed` - afkrydsede punkter
   - `show_refresh_button` - opdater-knap (`↻`)
-- **Indbygget demo-tilstand (`demo_children: 1..4`):** Sæt `demo_children: 1`, `2`, `3` eller `4` i editoren for straks at afprøve hele v0.6.5-oplevelsen (inkl. Papir & Ler-layout, ugeplaner, man–fre-skema, fødselsdage, booket samtale og lur-chip til dagtilbud) med anonymiserede danske demodata.
+- **Indbygget demo-tilstand (`demo_children: 1..4`):** Sæt `demo_children: 1`, `2`, `3` eller `4` i editoren for straks at afprøve hele v0.6.6-oplevelsen (inkl. Papir & Ler-layout, ugeplaner, man–fre-skema, fødselsdage, booket samtale og lur-chip til dagtilbud) med anonymiserede danske demodata.
 
 ```yaml
 type: custom:aula-smart-card
@@ -163,10 +163,10 @@ Kopier eller lad dig inspirere af de 5 medfølgende pick-and-choose-skabeloner i
 - `aula_smart.parse_text` - analyser vilkårlig dansk tekst lokalt og få JSON-handlinger retur (kan valgfrit gemmes som note i overblikket).
 - `aula_smart.parse_media` *(kræver administrator)* - analyser lokal PDF eller foto af skoleseddel fra en godkendt (allowlisted) HA-filsti (lokalt PDF-tekstlag + dansk Tesseract OCR + `skole-parser`).
 
-### Home Assistant WebSocket API (nul Recorder-bloat)
+### Home Assistant WebSocket & HTTP API (nul Recorder-bloat)
 Bruges automatisk af `custom:aula-smart-card` og kan også kaldes fra egne kort:
-- `aula_smart/get_rich_data` - henter rensede ugeplaner (`week_plans`), 5-dages man–fre-skema (`week_schedules`), fundne fødselsdage (`birthdays`), bookede samtaler (`meetings`), lur-intervaller for dagtilbud (`sleep_by_child`), skjulte punkter (`dismissed_items`) og opslag (`posts`).
-- `aula_smart/parse_upload` - sender base64-billede eller PDF (op til 10 MB) til lokal OCR + `skole-parser` og returnerer redigerbare udkast (`draft_actions`) uden at gemme.
+- `aula_smart/get_rich_data` - henter rensede ugeplaner (`week_plans`), 5-dages man–fre-skema (`week_schedules`), fundne fødselsdage (`birthdays`), bookede samtaler (`meetings`), lur-intervaller for dagtilbud (`sleep_by_child`), SMS-kontaktdata til kortets SMS-knap (`rsvp_contacts`, holdt ude af entitetsattributter), skjulte punkter (`dismissed_items`) og opslag (`posts`).
+- `POST /api/aula_smart/parse_upload` - autentificeret HTTP multipart-upload af billede eller PDF (op til 10 MB) til lokal OCR + `skole-parser` og returnerer redigerbare udkast (`draft_actions`) uden at gemme eller belaste WebSocket-forbindelsen.
 - `aula_smart/save_draft` - gemmer brugerens godkendte skoleseddel-udkast fast i `.storage` og genanalyserer straks.
 - `aula_smart/dismiss_action` - skjuler eller gendanner et punkt fast på tværs af sensorer, `todo.*`, `calendar.*` og `binary_sensor.*`.
 

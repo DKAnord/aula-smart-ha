@@ -97,12 +97,7 @@ function loadCardClass() {
     navigator: { clipboard: { writeText: () => Promise.resolve() } },
     document: {},
     console: { info: () => {}, warn: console.warn, error: console.error },
-    FileReader: class MockFileReader {
-      readAsDataURL(file) {
-        this.result = `data:${file?.type || "application/octet-stream"};base64,ZmFrZQ==`;
-        if (typeof this.onload === "function") this.onload();
-      }
-    },
+    FormData,
     setTimeout,
     clearTimeout,
   };
@@ -132,8 +127,8 @@ execFileSync(process.execPath, ["--check", SRC_CARD], { stdio: "pipe" });
 const srcBuf = fs.readFileSync(SRC_CARD);
 const srcText = srcBuf.toString("utf8");
 assert.ok(
-  srcText.includes('const CARD_VERSION = "0.6.5";'),
-  "CARD_VERSION must be bumped to 0.6.5",
+  srcText.includes('const CARD_VERSION = "0.6.6";'),
+  "CARD_VERSION must be bumped to 0.6.6",
 );
 const mpMatches = [...srcText.matchAll(/MobilePay Box ([0-9A-Z]{6})/g)].map((m) => m[1]);
 assert.ok(
@@ -1725,35 +1720,60 @@ for (const layout of layouts) {
     "wall_tablet footer must include safe feedback-link",
   );
 
-  // 19d) Scan seddel: preserves mobilepay_box / rsvp_phone / amount_dkk / sms_rsvp_href,
-  //      renders extraction.warning, and pre-selects sole child!
+  // 19d) Scan seddel: uploads via authenticated HTTP multipart (fetchWithAuth), NOT WebSocket;
+  //      preserves mobilepay_box / rsvp_phone / amount_dkk / sms_rsvp_href, renders extraction.warning,
+  //      pre-selects sole child, shows 10 MB limit, and rejects >10 MB + HTTP 413 cleanly!
   const scanWsCalls = [];
+  const scanFetchCalls = [];
+  let nextUploadResp = {
+    ok: true,
+    status: 200,
+    json: async () => ({
+      ok: true,
+      extraction: {
+        method: "image_ocr",
+        warning: "Sløret foto — tjek venligst dato og MobilePay-nummer",
+      },
+      draft_actions: [
+        {
+          title: "Betal 75 kr. til klassekassen",
+          date: "2026-12-18",
+          type: "betaling",
+          mobilepay_box: "4455AB",
+          amount_dkk: 75,
+          rsvp_phone: "+4520304050",
+          sms_rsvp_href: "sms:+4520304050?body=Ja",
+        },
+      ],
+    }),
+  };
   const scanCard = new CardClass();
   scanCard.setConfig({ layout: "standard" });
   scanCard.hass = {
+    fetchWithAuth: (url, init) => {
+      scanFetchCalls.push({ url, init });
+      return Promise.resolve(nextUploadResp);
+    },
     callWS: (msg) => {
       scanWsCalls.push(msg);
       if (msg.type === "aula_smart/get_rich_data") {
-        return Promise.resolve({ week_plans: {}, week_schedules: {}, birthdays: [], meetings: [], sleep_by_child: {}, dismissed_items: [] });
-      }
-      if (msg.type === "aula_smart/parse_upload") {
         return Promise.resolve({
-          ok: true,
-          extraction: {
-            method: "image_ocr",
-            warning: "Sløret foto — tjek venligst dato og MobilePay-nummer",
-          },
-          draft_actions: [
-            {
-              title: "Betal 75 kr. til klassekassen",
-              date: "2026-12-18",
-              type: "betaling",
-              mobilepay_box: "4455AB",
-              amount_dkk: 75,
+          week_plans: {},
+          week_schedules: {},
+          birthdays: [],
+          meetings: [],
+          sleep_by_child: {},
+          rsvp_contacts: {
+            "rich-rsvp-1": {
               rsvp_phone: "+4520304050",
-              sms_rsvp_href: "sms:+4520304050?body=Ja",
+              sms_rsvp_href: "sms:+4520304050?body=Ja%20fra%20WS",
             },
-          ],
+            "rich-rsvp-bad": {
+              rsvp_phone: "12",
+              sms_rsvp_href: "javascript:alert(1)",
+            },
+          },
+          dismissed_items: [],
         });
       }
       if (msg.type === "aula_smart/save_draft") {
@@ -1772,18 +1792,66 @@ for (const layout of layouts) {
           active_day_items: [],
         },
       },
+      "sensor.aula_smart_local_foraeldreopgaver": {
+        state: "2",
+        attributes: {
+          items: [
+            {
+              id: "rich-rsvp-1",
+              child: "Freja",
+              deadline: "2026-12-15",
+              type: "svarfrist",
+              stream: "parent_task",
+              title: "Svar via WS rich_data",
+              completed: false,
+            },
+            {
+              id: "rich-rsvp-bad",
+              child: "Freja",
+              deadline: "2026-12-16",
+              type: "svarfrist",
+              stream: "parent_task",
+              title: "Ugyldig WS link",
+              completed: false,
+            },
+          ],
+        },
+      },
     },
   };
   await new Promise((r) => setTimeout(r, 10));
+  scanCard._tab = "tasks";
+  scanCard._render();
+  const richBody = bodyOf(scanCard.shadowRoot.innerHTML);
+  assert.ok(
+    richBody.includes('href="sms:+4520304050?body=Ja%20fra%20WS"'),
+    "SMS button must render from get_rich_data rsvp_contacts even when sensor attributes omit phone",
+  );
+  assert.ok(
+    !richBody.includes("javascript:alert(1)") && !richBody.includes('href="sms:12"'),
+    "Unsafe SMS link from rsvp_contacts must still be rejected",
+  );
   const openScanBtn = scanCard.shadowRoot.querySelectorAll("[data-action='open-scanner']")[0];
   assert.ok(openScanBtn, "Missing open-scanner button");
   openScanBtn.click();
+  const pickBody = bodyOf(scanCard.shadowRoot.innerHTML);
+  assert.ok(pickBody.includes("maks 10 MB"), "Upload dropzone must state maks 10 MB");
+  assert.ok(!pickBody.includes("7,5 MB") && !pickBody.includes("7.5 MB"), "Old 7.5 MB text must be removed");
   assert.strictEqual(scanCard._effectiveScannerChild(), "Freja", "Sole child must be pre-selected in Scan seddel");
 
-  await scanCard._handleSlipFile({ name: "seddel.jpg", type: "image/jpeg", size: 1024 });
+  const sampleFile = new Blob([new Uint8Array(1024)], { type: "image/jpeg" });
+  sampleFile.name = "seddel.jpg";
+  await scanCard._handleSlipFile(sampleFile);
 
-  const parseCall = scanWsCalls.find((c) => c.type === "aula_smart/parse_upload");
-  assert.ok(parseCall && parseCall.child === "Freja", "parse_upload must include pre-selected sole child Freja");
+  assert.strictEqual(scanWsCalls.find((c) => c.type === "aula_smart/parse_upload"), undefined, "Upload must NOT use WebSocket");
+  assert.strictEqual(scanFetchCalls.length, 1, "Upload must POST via hass.fetchWithAuth");
+  assert.strictEqual(scanFetchCalls[0].url, "/api/aula_smart/parse_upload");
+  assert.strictEqual(scanFetchCalls[0].init.method, "POST");
+  assert.ok(scanFetchCalls[0].init.body instanceof FormData, "Upload body must be FormData");
+  assert.strictEqual(scanFetchCalls[0].init.body.get("child"), "Freja", "FormData must include pre-selected sole child Freja");
+  assert.strictEqual(scanFetchCalls[0].init.body.get("filename"), "seddel.jpg");
+  assert.strictEqual(scanFetchCalls[0].init.body.get("mime_type"), "image/jpeg");
+  assert.ok(scanFetchCalls[0].init.body.get("file"), "FormData must include file part");
   const scanReviewBody = bodyOf(scanCard.shadowRoot.innerHTML);
   assert.ok(
     scanReviewBody.includes('class="scanner-warn"') && scanReviewBody.includes("Sløret foto"),
@@ -1801,6 +1869,19 @@ for (const layout of layouts) {
   assert.strictEqual(saveDraftCall.items[0].rsvp_phone, "+4520304050", "save_draft must preserve rsvp_phone");
   assert.strictEqual(saveDraftCall.items[0].amount_dkk, 75, "save_draft must preserve amount_dkk");
   assert.strictEqual(saveDraftCall.items[0].sms_rsvp_href, "sms:+4520304050?body=Ja", "save_draft must preserve sms_rsvp_href");
+
+  // Reject > 10 MB client-side without calling fetchWithAuth
+  scanFetchCalls.length = 0;
+  await scanCard._handleSlipFile({ name: "too-big.pdf", type: "application/pdf", size: 10 * 1024 * 1024 + 1 });
+  assert.strictEqual(scanFetchCalls.length, 0, ">10 MB file must be rejected before HTTP upload");
+  assert.strictEqual(scanCard._scannerStep, "error");
+  assert.ok(scanCard._scannerError.includes("10 MB"), "Size error must reference 10 MB");
+
+  // Handle HTTP 413 cleanly even with non-JSON body
+  nextUploadResp = { ok: false, status: 413, json: async () => { throw new Error("not json"); } };
+  await scanCard._handleSlipFile(sampleFile);
+  assert.strictEqual(scanCard._scannerStep, "error");
+  assert.ok(scanCard._scannerError.includes("10 MB"), "HTTP 413 must show 10 MB error");
 
   // 19e) Ida vs Frida To-Do boundary: Ida must NEVER match todo.aula_smart_local_pakkeliste_frida!
   const boundaryCard = new CardClass();

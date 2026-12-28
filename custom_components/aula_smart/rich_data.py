@@ -20,7 +20,7 @@ from .const import (
     CONF_CHILD_NAME, CONF_CHILD_SENSOR, MAX_LESSONS_PER_DAY,
 )
 from .sensor_helpers import safe_iso_date as _safe_iso_date
-from .slug_helpers import match_child_name, match_configured_child, slugify_child
+from .slug_helpers import match_child_name, match_configured_child, slugify_child, validate_sms_href
 
 _LOGGER = logging.getLogger(__name__)
 _EMPTY = frozenset({"", "n/a", "none", "null", "unknown", "unavailable", "not available"})
@@ -310,6 +310,22 @@ async def async_collect_rich_data(hass: HomeAssistant, coordinator: Any) -> dict
     today_iso, _, active_day, active_day_label, _ = resolve_family_active_window(data)
     today_date = _safe_iso_date(today_iso, now_local.date()) or now_local.date()
     dismissed_map = getattr(coordinator, "dismissed_ids", {}) or {}
+    rsvp_contacts: dict[str, dict[str, str]] = {}
+    for a in data.get("actions") or []:
+        if not isinstance(a, dict):
+            continue
+        aid = str(a.get("id") or "")
+        if not aid or aid in dismissed_map:
+            continue
+        rsvp_phone = _clean_attr_str(a.get("rsvpPhone") or a.get("rsvp_phone"), 40)
+        sms_href = validate_sms_href(a.get("smsRsvpHref") or a.get("sms_rsvp_href"))
+        if rsvp_phone or sms_href:
+            contact: dict[str, str] = {}
+            if rsvp_phone:
+                contact["rsvp_phone"] = rsvp_phone
+            if sms_href:
+                contact["sms_rsvp_href"] = sms_href
+            rsvp_contacts[aid] = contact
     dismissed_items = [
         {
             "id": aid, "child": a.get("child") or "", "date": a.get("date"), "deadline": a.get("deadline"),
@@ -330,5 +346,6 @@ async def async_collect_rich_data(hass: HomeAssistant, coordinator: Any) -> dict
         "birthdays": await async_fetch_birthdays(hass, coordinator.children_cfg, now_local),
         "meetings": await async_fetch_meetings(hass, coordinator.children_cfg, now_local),
         "sleep_by_child": extract_sleep_by_child(hass, coordinator.children_cfg, today_iso),
+        "rsvp_contacts": rsvp_contacts,
         "dismissed_items": dismissed_items, "posts": list((data.get("postSummaries") or [])[:20]),
     }

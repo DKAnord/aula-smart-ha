@@ -15,7 +15,7 @@ from .const import (
     CONF_CHILD_CALENDAR, CONF_CHILD_INSTITUTION_TYPE, CONF_CHILD_NAME,
     CONF_CHILD_SENSOR, INST_PROFILE_IDS_KEY, MAX_COMMENT_LENGTH, MAX_LESSONS_PER_DAY,
 )
-from .slug_helpers import match_calendar_for_child
+from .slug_helpers import mask_phone_numbers, match_calendar_for_child
 
 _LOGGER = logging.getLogger(__name__)
 _AULA_ATTR_MARKERS = frozenset({"ugeplan", "ugeplan_next", "checkInTime", "checkOutTime", "entryTime", "exitTime"})
@@ -233,6 +233,7 @@ def collect_children_status(
             elif inst_type == "school" and not cal_id and not _has_substantive_ugeplan(attrs):
                 inst_type = "kindergarten"
         picked_up_short = format_picked_up_short(_clean_attr_str(attrs.get("exitWith")))
+        raw_comment = _clean_attr_str(attrs.get("comment"))
         statuses.append({
             "name": str(cfg.get(CONF_CHILD_NAME, "")).strip(),
             "institution_type": inst_type,
@@ -240,7 +241,8 @@ def collect_children_status(
             "check_in": _clean_attr_str(attrs.get("checkInTime")), "check_out": _clean_attr_str(attrs.get("checkOutTime")),
             "expected_in": _clean_attr_str(attrs.get("entryTime")), "expected_out": _clean_attr_str(attrs.get("exitTime")),
             "picked_up_short": picked_up_short,
-            "location": _clean_attr_str(attrs.get("location")), "comment": _clean_attr_str(attrs.get("comment"), MAX_COMMENT_LENGTH),
+            "location": _clean_attr_str(attrs.get("location")),
+            "comment": _clean_attr_str(mask_phone_numbers(raw_comment), MAX_COMMENT_LENGTH) if raw_comment else None,
         })
     return statuses
 

@@ -1,5 +1,5 @@
 /**
- * Aula Smart Card v0.6.5 - bundled zero-config Lovelace card for DKAnord/aula-smart-ha.
+ * Aula Smart Card v0.6.6 - bundled zero-config Lovelace card for DKAnord/aula-smart-ha.
  * Complete Local School & Daycare Experience in HA:
  * - Circadian header + smart weekend/next-school-day rollover + quick actions (🔍 📷 ↻)
  * - Adaptive zero-orphan 1–4+ child status strip + Daycare Sleep chip (💤)
@@ -13,7 +13,7 @@
  * - Instant 0 ms local search across actions, posts, weekplans, schedule & birthdays
  * - 100% pick-and-choose Visual Card Editor (getConfigForm) & HA Sections auto-height
  */
-const CARD_VERSION = "0.6.5";
+const CARD_VERSION = "0.6.6";
 
 const SVG_ICONS = {
   backpack: `<svg class="svg-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 6V5a3 3 0 0 1 6 0v1"/><rect x="5" y="6" width="14" height="15" rx="4"/><path d="M9 12h6"/><rect x="8.5" y="14.5" width="7" height="4" rx="1.2"/></svg>`,
@@ -160,7 +160,8 @@ const DEFAULT_CONFIG = {
   entry_id: "",
 };
 
-const MAX_UPLOAD_BYTES = 7.5 * 1024 * 1024; // keeps base64 safely < 10 MB
+const MAX_UPLOAD_BYTES = 10 * 1024 * 1024;
+const UPLOAD_API_PATH = "/api/aula_smart/parse_upload";
 
 const FEEDBACK_ISSUES_URL =
   "https://github.com/DKAnord/aula-smart-ha/issues/new/choose";
@@ -657,23 +658,6 @@ function legacyCopy(text) {
   } catch (_err) {
     return false;
   }
-}
-
-function readFileAsBase64(file) {
-  return new Promise((resolve, reject) => {
-    if (typeof FileReader === "undefined") {
-      reject(new Error("FileReader er ikke tilgængelig i denne browser."));
-      return;
-    }
-    const reader = new FileReader();
-    reader.onload = () => {
-      const res = String(reader.result || "");
-      const comma = res.indexOf(",");
-      resolve(comma >= 0 ? res.slice(comma + 1) : res);
-    };
-    reader.onerror = () => reject(new Error("Kunne ikke læse filen."));
-    reader.readAsDataURL(file);
-  });
 }
 
 function buildDemoData(count, demoCompletedSet, demoDismissedSet = new Set(), demoSavedItems = []) {
@@ -1859,7 +1843,7 @@ class AulaSmartCard extends HTMLElement {
     if (!file) return;
     if (file.size > MAX_UPLOAD_BYTES) {
       this._scannerStep = "error";
-      this._scannerError = "Filen er for stor (maks 7,5 MB). Prøv et mindre billede eller PDF.";
+      this._scannerError = "Filen er for stor (maks 10 MB). Prøv et mindre billede eller PDF.";
       this._scannerWarning = "";
       this._render();
       return;
@@ -1882,30 +1866,46 @@ class AulaSmartCard extends HTMLElement {
       return;
     }
 
-    if (typeof this._hass?.callWS !== "function") {
+    if (typeof this._hass?.fetchWithAuth !== "function") {
       this._scannerStep = "error";
-      this._scannerError = "WebSocket-forbindelse til Home Assistant er ikke tilgængelig.";
+      this._scannerError = "HTTP-forbindelse til Home Assistant er ikke tilgængelig.";
       this._render();
       return;
     }
 
     const startDemo = this._config.demo_children;
     try {
-      const content_base64 = await readFileAsBase64(file);
-      if (this._disconnected || startDemo !== this._config.demo_children) return;
-      const payload = {
-        type: "aula_smart/parse_upload",
-        filename: this._scannerFileName,
-        mime_type: file.type || "application/octet-stream",
-        content_base64,
-        ...(this._config.entry_id ? { entry_id: this._config.entry_id } : {}),
-      };
-      if (effectiveChild) payload.child = effectiveChild;
+      const formData = new FormData();
+      if (this._config.entry_id) {
+        formData.append("entry_id", this._config.entry_id);
+      }
+      if (effectiveChild) {
+        formData.append("child", effectiveChild);
+      }
+      formData.append("filename", this._scannerFileName);
+      formData.append("mime_type", file.type || "application/octet-stream");
+      formData.append("file", file, this._scannerFileName);
 
-      const res = await this._hass.callWS(payload);
+      const resp = await this._hass.fetchWithAuth(UPLOAD_API_PATH, {
+        method: "POST",
+        body: formData,
+      });
       if (this._disconnected || startDemo !== this._config.demo_children) return;
-      if (!res || res.ok === false) {
-        throw new Error(res?.error || "Kunne ikke læse sedlen lokalt.");
+      let res = null;
+      try {
+        res = await resp.json();
+      } catch (_jsonErr) {
+        res = null;
+      }
+      if (!resp.ok || !res || res.ok === false) {
+        if (resp.status === 413) {
+          throw new Error("Filen er for stor (maks 10 MB). Prøv et mindre billede eller PDF.");
+        }
+        throw new Error(
+          res?.error ||
+            res?.message ||
+            `Kunne ikke læse sedlen lokalt (HTTP ${resp.status}).`,
+        );
       }
 
       const rawDrafts = Array.isArray(res.draft_actions)
@@ -2174,6 +2174,10 @@ class AulaSmartCard extends HTMLElement {
     const pAttrs = postsState?.attributes || {};
     const rich = this._richData || {};
 
+    const rsvpContacts =
+      rich.rsvp_contacts && typeof rich.rsvp_contacts === "object"
+        ? rich.rsvp_contacts
+        : {};
     const notDismissed = (item) =>
       item && (!item.id || !this._optimisticDismissed.has(item.id));
     const applyOptimisticCompleted = (item) => {
@@ -2185,15 +2189,25 @@ class AulaSmartCard extends HTMLElement {
       }
       return { ...item, completed: target };
     };
+    const enrichItem = (rawItem) => {
+      const item = applyOptimisticCompleted(rawItem);
+      const contact = item?.id ? rsvpContacts[item.id] : null;
+      if (!contact || typeof contact !== "object") return item;
+      return {
+        ...item,
+        ...(contact.rsvp_phone ? { rsvp_phone: contact.rsvp_phone } : {}),
+        ...(contact.sms_rsvp_href ? { sms_rsvp_href: contact.sms_rsvp_href } : {}),
+      };
+    };
 
     const items = (Array.isArray(hAttrs.items) ? hAttrs.items : [])
       .filter(notDismissed)
-      .map(applyOptimisticCompleted);
+      .map(enrichItem);
     const todayItems = Array.isArray(hAttrs.today_items)
-      ? hAttrs.today_items.filter(notDismissed).map(applyOptimisticCompleted)
+      ? hAttrs.today_items.filter(notDismissed).map(enrichItem)
       : null;
     const tomorrowItems = Array.isArray(hAttrs.tomorrow_items)
-      ? hAttrs.tomorrow_items.filter(notDismissed).map(applyOptimisticCompleted)
+      ? hAttrs.tomorrow_items.filter(notDismissed).map(enrichItem)
       : null;
     const activeItems = (
       Array.isArray(hAttrs.active_day_items)
@@ -2203,10 +2217,10 @@ class AulaSmartCard extends HTMLElement {
           : []
     )
       .filter(notDismissed)
-      .map(applyOptimisticCompleted);
+      .map(enrichItem);
     const tasks = (Array.isArray(tAttrs.items) ? tAttrs.items : [])
       .filter(notDismissed)
-      .map(applyOptimisticCompleted);
+      .map(enrichItem);
     const posts = Array.isArray(pAttrs.items) && pAttrs.items.length > 0
       ? pAttrs.items
       : Array.isArray(rich.posts)
@@ -3392,11 +3406,13 @@ class AulaSmartCard extends HTMLElement {
     } else if (item.amount_dkk) {
       chips.push(`<span class="chip pay">${esc(item.amount_dkk)} kr.</span>`);
     }
-    if (item.rsvp_phone) {
+    if (item.rsvp_phone || item.sms_rsvp_href) {
       const href = safeSmsHref(item.sms_rsvp_href, item.rsvp_phone);
       if (href) {
+        const labelPhone =
+          item.rsvp_phone || href.replace(/^sms:/i, "").split(/[?&]/)[0];
         chips.push(
-          `<a class="chip link" href="${esc(href)}">💬 SMS ${esc(item.rsvp_phone)}</a>`,
+          `<a class="chip link" href="${esc(href)}">💬 SMS ${esc(labelPhone)}</a>`,
         );
       }
     }
@@ -3730,7 +3746,7 @@ class AulaSmartCard extends HTMLElement {
             <input type="file" accept="image/*,application/pdf" data-action="scanner-file" />
             <span class="upload-ico" aria-hidden="true">📷</span>
             <span class="upload-cta">Vælg foto eller PDF</span>
-            <span class="upload-hint">JPG, PNG eller PDF · maks 7,5 MB</span>
+            <span class="upload-hint">JPG, PNG eller PDF · maks 10 MB</span>
           </label>
           ${
             this._config.demo_children > 0
