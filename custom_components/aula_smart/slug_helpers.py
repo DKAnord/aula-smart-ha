@@ -16,36 +16,20 @@ from .const import (
     CONF_CHILD_SENSOR,
 )
 
+from .phone_privacy import (
+    PHONE_MASK as PHONE_MASK,
+    action_known_phones as action_known_phones,
+    has_control_chars as _has_control_chars,
+    is_phone_mobilepay_value as is_phone_mobilepay_value,
+    mask_phone_numbers as mask_phone_numbers,
+    public_mobilepay_box as public_mobilepay_box,
+    sanitize_sms_href as sanitize_sms_href,
+    validate_sms_href as validate_sms_href,
+)
+
 _VALID_HOST_RE = re.compile(r"^[a-z0-9._:-]+$", re.IGNORECASE)
 _INT_LABEL_RE = re.compile(r"^(?:0[xX][0-9a-fA-F]+|[0-9]+)$")
 _THIS_NETWORK_V4 = ipaddress.IPv4Network("0.0.0.0/8")
-_ENCODED_CTRL_RE = re.compile(r"%(?:0[0-9a-f]|1[0-9a-f]|7f)", re.IGNORECASE)
-_SAFE_SMS_HREF_RE = re.compile(
-    r"^sms:\+?[0-9]{4,16}(?:[?&]body=[^<>\x00-\x1f\x7f&]{0,160})?$",
-    re.IGNORECASE,
-)
-PHONE_MASK = "••••••••"
-_URI_PHONE_RE = re.compile(
-    r"\b(?:sms|tel):\+?[0-9][0-9 \u00a0.\-]{2,17}[0-9](?:\?[^\s<>\"']*)?",
-    re.IGNORECASE,
-)
-_INTL_PHONE_RE = re.compile(
-    r"(?<!\d)(?:\(\+\d{1,3}\)|(?:\+|00)[1-9]\d{0,2})[ \u00a0.\-]*(?:\(\d{1,4}\)[ \u00a0.\-]*)?\d(?:[ \u00a0.\-]?\d){5,13}(?!\d)"
-)
-_DK_PHONE_RE = re.compile(
-    r"(?<!\d)(?:\d{8}|\d{4}[ \u00a0\-]\d{4}|\d{2}(?P<sep>[ \u00a0.\-])\d{2}(?P=sep)\d{2}(?P=sep)\d{2}|\d{2}[ \u00a0\-]\d{3}[ \u00a0\-]\d{3}|\d{3}[ \u00a0\-]\d{2}[ \u00a0\-]\d{3})(?!\d)"
-)
-_ISO_COMPACT_DATE_RE = re.compile(
-    r"^(?:19|20)\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])$"
-)
-_DMY_COMPACT_DATE_RE = re.compile(
-    r"^(?:0[1-9]|[12]\d|3[01])(?:0[1-9]|1[0-2])(?:19|20)\d{2}$"
-)
-
-
-def _has_control_chars(text: str) -> bool:
-    """Return True if text contains C0 control characters or DEL."""
-    return any(ord(ch) < 32 or ord(ch) == 127 for ch in text)
 
 
 def _is_non_canonical_ipv4(host: str) -> bool:
@@ -75,78 +59,6 @@ def _is_blocked_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
             return True
     return False
 
-
-def validate_sms_href(raw: Any) -> str | None:
-    """Validate strict sms: RSVP URIs; strip javascript:/data:/other schemes to None."""
-    if not isinstance(raw, str) or _has_control_chars(raw):
-        return None
-    text = raw.strip()
-    if (
-        not text
-        or len(text) > 200
-        or not text.lower().startswith("sms:")
-        or _ENCODED_CTRL_RE.search(text)
-    ):
-        return None
-    if urlsplit(text).scheme.lower() != "sms":
-        return None
-    return text if _SAFE_SMS_HREF_RE.fullmatch(text) else None
-
-
-sanitize_sms_href = validate_sms_href
-
-
-def _mask_intl_match(match: re.Match[str]) -> str:
-    raw = match.group(0)
-    digit_count = sum(ch.isdigit() for ch in raw)
-    return PHONE_MASK if 7 <= digit_count <= 15 else raw
-
-
-def _mask_dk_match(match: re.Match[str]) -> str:
-    src = match.string
-    if match.start() > 0 and src[match.start() - 1] == "/":
-        return match.group(0)
-    raw = match.group(0)
-    if raw.isdigit() and (
-        _ISO_COMPACT_DATE_RE.fullmatch(raw) or _DMY_COMPACT_DATE_RE.fullmatch(raw)
-    ):
-        return raw
-    return PHONE_MASK
-
-
-def mask_phone_numbers(text: Any, *, known_phone: Any = None) -> str:
-    """Mask phone numbers and sms:/tel: URIs in entity attributes and descriptions."""
-    if text is None:
-        return ""
-    out = text if isinstance(text, str) else str(text)
-    if not out:
-        return ""
-
-    # Pass 1: explicit known phone number (separator-tolerant, handles +45/0045/international prefixes).
-    if known_phone is not None:
-        digits = re.sub(r"\D", "", str(known_phone))
-        if len(digits) == 10 and digits.startswith("45"):
-            dk_pat = re.compile(
-                r"(?<!\d)(?:\(\+45\)[ \u00a0.\-]*|(?:\+|00)45[ \u00a0.\-]*)?"
-                + r"[ \u00a0.\-]?".join(re.escape(ch) for ch in digits[2:])
-                + r"(?!\d)"
-            )
-            out = dk_pat.sub(PHONE_MASK, out)
-        elif 4 <= len(digits) <= 16:
-            gen_pat = re.compile(
-                r"(?<!\d)(?:\+|00)?"
-                + r"[ \u00a0.\-]?".join(re.escape(ch) for ch in digits)
-                + r"(?!\d)"
-            )
-            out = gen_pat.sub(PHONE_MASK, out)
-
-    # Pass 2: sms:/tel: URIs.
-    out = _URI_PHONE_RE.sub(PHONE_MASK, out)
-    # Pass 3: international numbers (+CC / 00CC / (+CC)).
-    out = _INTL_PHONE_RE.sub(_mask_intl_match, out)
-    # Pass 4: Danish 8-digit numbers (avoiding dates, times, prices, MobilePay boxes).
-    out = _DK_PHONE_RE.sub(_mask_dk_match, out)
-    return out
 
 _PRIMARY_FOLD = str.maketrans({
     "æ": "ae",

@@ -75,8 +75,8 @@ def merge_children_status(
         merged.append({
             **base_status,
             "picked_up_short": (
-                view.get("pickedUpShort")
-                or status.get("picked_up_short")
+                format_picked_up_short(view.get("pickedUpShort"))
+                or format_picked_up_short(status.get("picked_up_short"))
                 or format_picked_up_short(status.get("picked_up_by"))
             ),
             "sleep_today": status.get("sleep_today"),
@@ -95,7 +95,7 @@ def merge_children_status(
                 "check_out": None,
                 "expected_in": None,
                 "expected_out": None,
-                "picked_up_short": view.get("pickedUpShort"),
+                "picked_up_short": format_picked_up_short(view.get("pickedUpShort")),
                 "location": None,
                 "comment": None,
                 "sleep_today": None,

@@ -127,8 +127,8 @@ execFileSync(process.execPath, ["--check", SRC_CARD], { stdio: "pipe" });
 const srcBuf = fs.readFileSync(SRC_CARD);
 const srcText = srcBuf.toString("utf8");
 assert.ok(
-  srcText.includes('const CARD_VERSION = "0.6.6";'),
-  "CARD_VERSION must be bumped to 0.6.6",
+  srcText.includes('const CARD_VERSION = "0.6.7";'),
+  "CARD_VERSION must be bumped to 0.6.7",
 );
 const mpMatches = [...srcText.matchAll(/MobilePay Box ([0-9A-Z]{6})/g)].map((m) => m[1]);
 assert.ok(
@@ -1773,6 +1773,9 @@ for (const layout of layouts) {
               sms_rsvp_href: "javascript:alert(1)",
             },
           },
+          mobilepay_contacts: {
+            "rich-mp-1": "20304050",
+          },
           dismissed_items: [],
         });
       }
@@ -1814,6 +1817,17 @@ for (const layout of layouts) {
               title: "Ugyldig WS link",
               completed: false,
             },
+            {
+              id: "rich-mp-1",
+              child: "Freja",
+              deadline: "2026-12-17",
+              type: "betaling",
+              stream: "parent_task",
+              title: "Klassekasse",
+              mobilepay_box: null,
+              amount_dkk: 65,
+              completed: false,
+            },
           ],
         },
       },
@@ -1830,6 +1844,11 @@ for (const layout of layouts) {
   assert.ok(
     !richBody.includes("javascript:alert(1)") && !richBody.includes('href="sms:12"'),
     "Unsafe SMS link from rsvp_contacts must still be rejected",
+  );
+  assert.ok(
+    richBody.includes('data-action="copy-mp" data-box="20304050"') &&
+      richBody.includes("MobilePay 20304050 · 65 kr."),
+    "MobilePay copy button must render from get_rich_data mobilepay_contacts even when sensor attribute omits phone",
   );
   const openScanBtn = scanCard.shadowRoot.querySelectorAll("[data-action='open-scanner']")[0];
   assert.ok(openScanBtn, "Missing open-scanner button");

@@ -22,7 +22,7 @@ from .active_window import (
     safe_iso_date as safe_iso_date,
 )
 from .const import DOMAIN, MAX_SENSOR_ATTR_BYTES, VERSION
-from .slug_helpers import mask_phone_numbers
+from .slug_helpers import action_known_phones, mask_phone_numbers, public_mobilepay_box
 
 _ITEM_LIST_KEYS = ("items", "today_items", "tomorrow_items", "active_day_items", "active_items")
 _LESSON_KEYS = ("today_lessons", "tomorrow_lessons", "active_lessons")
@@ -43,7 +43,7 @@ def device_info(entry: ConfigEntry) -> DeviceInfo:
 def compact_item(action: dict[str, Any], completed_ids: dict[str, str]) -> dict[str, Any]:
     """Build a Recorder-friendly (<16 KB total), phone-free dict for dashboards."""
     aid = str(action.get("id") or "")
-    raw_phone = action.get("rsvpPhone") or action.get("rsvp_phone")
+    known = action_known_phones(action)
     raw_time_place = action.get("timePlace")
     return {
         "id": aid,
@@ -53,15 +53,17 @@ def compact_item(action: dict[str, Any], completed_ids: dict[str, str]) -> dict[
         "type": action.get("type") or "husk",
         "stream": action.get("stream") or "kid_packing",
         "completion_kind": action.get("completionKind") or "pakket",
-        "title": mask_phone_numbers(action.get("title") or "", known_phone=raw_phone)[:140],
+        "title": mask_phone_numbers(action.get("title") or "", known_phone=known)[:140],
         "time_place": (
-            mask_phone_numbers(raw_time_place, known_phone=raw_phone)
+            mask_phone_numbers(raw_time_place, known_phone=known)
             if raw_time_place
             else None
         ),
-        "mobilepay_box": action.get("mobilePayBox"),
+        "mobilepay_box": public_mobilepay_box(
+            action.get("mobilePayBox") or action.get("mobilepay_box")
+        ),
         "amount_dkk": action.get("amountDkk"),
-        "quote": mask_phone_numbers(action.get("quote") or "", known_phone=raw_phone)[:200],
+        "quote": mask_phone_numbers(action.get("quote") or "", known_phone=known)[:200],
         "source": action.get("source") or "prose",
         "completed": aid in completed_ids,
     }

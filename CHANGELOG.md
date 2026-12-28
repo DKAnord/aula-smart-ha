@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.6.7 - HACS-review: telefonbaseret MobilePay, maskeringsfinpudsning & Recorder-beskyttelse
+
+- **MobilePay-telefonnumre ude af entitetsattributter (`phone_privacy.py`, `sensor_helpers.py`, `calendar.py`, `todo.py`, `rich_data.py`, `aula-smart-card.js`):** Udelader 8-cifrede (og `+CC`/`00CC`) telefonbaserede `mobilePayBox`-værdier fra `mobilepay_box`-sensorattributten samt kalender- og To-Do-beskrivelser (`Beløb: X kr.` bevares); ægte bokskoder som `1234AB` og `54321` forbliver uændrede. Telefonbaserede MobilePay-numre leveres i stedet via `aula_smart/get_rich_data` (`mobilepay_contacts`) og lægges ind i kortet, så kopier-knappen virker uændret.
+- **Udvidet telefonmaskering & Recorder-hygiejne (`phone_privacy.py`, `slug_helpers.py`, `calendar.py`, `aula_collector.py`, `active_window.py`, `rich_data.py`):** Udskilt i `phone_privacy.py` (`slug_helpers.py` re-eksporterer). Bevarer årstalsintervaller (`2026-2027`, `2020-2025`) og URL-stier (`https://example.invalid/12345678`) samt klokkeslæt (`08.00-13.15`), samtidig med at `SMS/20304050`, `tlf./20 30 40 50`, blandede separatorer, `2030.4050` og `(20) 30 40 50` maskeres. Tilføjet `_unrecorded_attributes` (`message`, `location`, `description`) på `AulaSmartCalendar`, maskering på `location`, skemanoter, WS `dismissed_items` og `posts` (via `compact_post()`), samt filtrering af telefonnumre i `format_picked_up_short()` (også gennem `active_window.py`).
+
 ## 0.6.6 - HACS-review: privatliv i entitetsattributter & HTTP multipart-upload
 
 - **Privatliv & telefonnummer-maskering (`slug_helpers.py`, `sensor_helpers.py`, `calendar.py`, `todo.py`, `aula_collector.py`, `rich_data.py`):** Fjernede `rsvp_phone` og `sms_rsvp_href` fra sensorattributter samt telefonlinjer fra kalender- og To-Do-beskrivelser; maskerede telefonnumre og `sms:`/`tel:`-URI'er i citater, titler, opslag og børnekommentarer via `mask_phone_numbers()` før trunkering; flyttede RSVP SMS-kontaktdata til `aula_smart/get_rich_data` (`rsvp_contacts`) så kortets SMS-knap fortsat virker uden PII i entitetsattributter.

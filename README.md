@@ -94,7 +94,7 @@ Du behøver **ikke** bruge det medfølgende custom card. Integrationen opretter 
 
 ---
 
-## Dashboard-kortet `custom:aula-smart-card` (v0.6.6)
+## Dashboard-kortet `custom:aula-smart-card` (v0.6.7)
 
 Kortet registreres automatisk ved opstart på integrationens egen statiske sti (`/aula_smart/aula-smart-card.js`, rører ikke `/config/www/`), understøtter HA Sections auto-højde og kan tilpasses direkte via **Visual Card Editor** i Home Assistant UI uden YAML.
 
@@ -129,7 +129,7 @@ Kortet registreres automatisk ved opstart på integrationens egen statiske sti (
   - `show_search` - lokal hurtigsøgning (`🔍`)
   - `show_completed` - afkrydsede punkter
   - `show_refresh_button` - opdater-knap (`↻`)
-- **Indbygget demo-tilstand (`demo_children: 1..4`):** Sæt `demo_children: 1`, `2`, `3` eller `4` i editoren for straks at afprøve hele v0.6.6-oplevelsen (inkl. Papir & Ler-layout, ugeplaner, man–fre-skema, fødselsdage, booket samtale og lur-chip til dagtilbud) med anonymiserede danske demodata.
+- **Indbygget demo-tilstand (`demo_children: 1..4`):** Sæt `demo_children: 1`, `2`, `3` eller `4` i editoren for straks at afprøve hele v0.6.7-oplevelsen (inkl. Papir & Ler-layout, ugeplaner, man–fre-skema, fødselsdage, booket samtale og lur-chip til dagtilbud) med anonymiserede danske demodata.
 
 ```yaml
 type: custom:aula-smart-card
@@ -165,7 +165,7 @@ Kopier eller lad dig inspirere af de 5 medfølgende pick-and-choose-skabeloner i
 
 ### Home Assistant WebSocket & HTTP API (nul Recorder-bloat)
 Bruges automatisk af `custom:aula-smart-card` og kan også kaldes fra egne kort:
-- `aula_smart/get_rich_data` - henter rensede ugeplaner (`week_plans`), 5-dages man–fre-skema (`week_schedules`), fundne fødselsdage (`birthdays`), bookede samtaler (`meetings`), lur-intervaller for dagtilbud (`sleep_by_child`), SMS-kontaktdata til kortets SMS-knap (`rsvp_contacts`, holdt ude af entitetsattributter), skjulte punkter (`dismissed_items`) og opslag (`posts`).
+- `aula_smart/get_rich_data` - henter rensede ugeplaner (`week_plans`), 5-dages man–fre-skema (`week_schedules`), fundne fødselsdage (`birthdays`), bookede samtaler (`meetings`), lur-intervaller for dagtilbud (`sleep_by_child`), SMS-kontaktdata (`rsvp_contacts`) og telefonnummer-baserede MobilePay-numre (`mobilepay_contacts`, begge holdt ude af entitetsattributter), skjulte punkter (`dismissed_items`) og maskerede opslag (`posts`).
 - `POST /api/aula_smart/parse_upload` - autentificeret HTTP multipart-upload af billede eller PDF (op til 10 MB) til lokal OCR + `skole-parser` og returnerer redigerbare udkast (`draft_actions`) uden at gemme eller belaste WebSocket-forbindelsen.
 - `aula_smart/save_draft` - gemmer brugerens godkendte skoleseddel-udkast fast i `.storage` og genanalyserer straks.
 - `aula_smart/dismiss_action` - skjuler eller gendanner et punkt fast på tværs af sensorer, `todo.*`, `calendar.*` og `binary_sensor.*`.

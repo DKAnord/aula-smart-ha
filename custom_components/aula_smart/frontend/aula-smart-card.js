@@ -1,5 +1,5 @@
 /**
- * Aula Smart Card v0.6.6 - bundled zero-config Lovelace card for DKAnord/aula-smart-ha.
+ * Aula Smart Card v0.6.7 - bundled zero-config Lovelace card for DKAnord/aula-smart-ha.
  * Complete Local School & Daycare Experience in HA:
  * - Circadian header + smart weekend/next-school-day rollover + quick actions (🔍 📷 ↻)
  * - Adaptive zero-orphan 1–4+ child status strip + Daycare Sleep chip (💤)
@@ -13,7 +13,7 @@
  * - Instant 0 ms local search across actions, posts, weekplans, schedule & birthdays
  * - 100% pick-and-choose Visual Card Editor (getConfigForm) & HA Sections auto-height
  */
-const CARD_VERSION = "0.6.6";
+const CARD_VERSION = "0.6.7";
 
 const SVG_ICONS = {
   backpack: `<svg class="svg-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 6V5a3 3 0 0 1 6 0v1"/><rect x="5" y="6" width="14" height="15" rx="4"/><path d="M9 12h6"/><rect x="8.5" y="14.5" width="7" height="4" rx="1.2"/></svg>`,
@@ -2178,6 +2178,10 @@ class AulaSmartCard extends HTMLElement {
       rich.rsvp_contacts && typeof rich.rsvp_contacts === "object"
         ? rich.rsvp_contacts
         : {};
+    const mobilepayContacts =
+      rich.mobilepay_contacts && typeof rich.mobilepay_contacts === "object"
+        ? rich.mobilepay_contacts
+        : {};
     const notDismissed = (item) =>
       item && (!item.id || !this._optimisticDismissed.has(item.id));
     const applyOptimisticCompleted = (item) => {
@@ -2192,11 +2196,18 @@ class AulaSmartCard extends HTMLElement {
     const enrichItem = (rawItem) => {
       const item = applyOptimisticCompleted(rawItem);
       const contact = item?.id ? rsvpContacts[item.id] : null;
-      if (!contact || typeof contact !== "object") return item;
+      const richMp =
+        item?.id && typeof mobilepayContacts[item.id] === "string"
+          ? mobilepayContacts[item.id].trim()
+          : "";
+      const hasContact = contact && typeof contact === "object";
+      const addMp = !item?.mobilepay_box && Boolean(richMp);
+      if (!hasContact && !addMp) return item;
       return {
         ...item,
-        ...(contact.rsvp_phone ? { rsvp_phone: contact.rsvp_phone } : {}),
-        ...(contact.sms_rsvp_href ? { sms_rsvp_href: contact.sms_rsvp_href } : {}),
+        ...(addMp ? { mobilepay_box: richMp } : {}),
+        ...(hasContact && contact.rsvp_phone ? { rsvp_phone: contact.rsvp_phone } : {}),
+        ...(hasContact && contact.sms_rsvp_href ? { sms_rsvp_href: contact.sms_rsvp_href } : {}),
       };
     };
 

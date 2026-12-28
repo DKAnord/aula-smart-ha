@@ -19,8 +19,16 @@ from .const import (
     CONF_CHILD_CALENDAR, CONF_CHILD_INSTITUTION_TYPE,
     CONF_CHILD_NAME, CONF_CHILD_SENSOR, MAX_LESSONS_PER_DAY,
 )
-from .sensor_helpers import safe_iso_date as _safe_iso_date
-from .slug_helpers import match_child_name, match_configured_child, slugify_child, validate_sms_href
+from .sensor_helpers import compact_post, safe_iso_date as _safe_iso_date
+from .slug_helpers import (
+    action_known_phones,
+    is_phone_mobilepay_value,
+    mask_phone_numbers,
+    match_child_name,
+    match_configured_child,
+    slugify_child,
+    validate_sms_href,
+)
 
 _LOGGER = logging.getLogger(__name__)
 _EMPTY = frozenset({"", "n/a", "none", "null", "unknown", "unavailable", "not available"})
@@ -311,6 +319,7 @@ async def async_collect_rich_data(hass: HomeAssistant, coordinator: Any) -> dict
     today_date = _safe_iso_date(today_iso, now_local.date()) or now_local.date()
     dismissed_map = getattr(coordinator, "dismissed_ids", {}) or {}
     rsvp_contacts: dict[str, dict[str, str]] = {}
+    mobilepay_contacts: dict[str, str] = {}
     for a in data.get("actions") or []:
         if not isinstance(a, dict):
             continue
@@ -326,18 +335,24 @@ async def async_collect_rich_data(hass: HomeAssistant, coordinator: Any) -> dict
             if sms_href:
                 contact["sms_rsvp_href"] = sms_href
             rsvp_contacts[aid] = contact
-    dismissed_items = [
-        {
+        raw_mp = _clean_attr_str(a.get("mobilePayBox") or a.get("mobilepay_box"), 40)
+        if raw_mp and is_phone_mobilepay_value(raw_mp):
+            mobilepay_contacts[aid] = raw_mp
+    dismissed_items = []
+    for a in data.get("actions") or []:
+        if not isinstance(a, dict) or not (aid := str(a.get("id") or "")) or aid not in dismissed_map:
+            continue
+        known = action_known_phones(a)
+        dismissed_items.append({
             "id": aid, "child": a.get("child") or "", "date": a.get("date"), "deadline": a.get("deadline"),
             "type": a.get("type") or "husk", "stream": a.get("stream") or "kid_packing",
             "completion_kind": a.get("completionKind") or "pakket",
-            "title": str(a.get("title") or "")[:140], "time_place": a.get("timePlace"),
-            "quote": str(a.get("quote") or "")[:200], "source": a.get("source") or "prose",
+            "title": mask_phone_numbers(a.get("title") or "", known_phone=known)[:140],
+            "time_place": mask_phone_numbers(a["timePlace"], known_phone=known) if a.get("timePlace") else None,
+            "quote": mask_phone_numbers(a.get("quote") or "", known_phone=known)[:200],
+            "source": a.get("source") or "prose",
             "dismissed_at": dismissed_map[aid],
-        }
-        for a in (data.get("actions") or [])
-        if (aid := str(a.get("id") or "")) and aid in dismissed_map
-    ]
+        })
     return {
         "today": today_iso, "active_day": active_day,
         "active_day_label": active_day_label,
@@ -347,5 +362,7 @@ async def async_collect_rich_data(hass: HomeAssistant, coordinator: Any) -> dict
         "meetings": await async_fetch_meetings(hass, coordinator.children_cfg, now_local),
         "sleep_by_child": extract_sleep_by_child(hass, coordinator.children_cfg, today_iso),
         "rsvp_contacts": rsvp_contacts,
-        "dismissed_items": dismissed_items, "posts": list((data.get("postSummaries") or [])[:20]),
+        "mobilepay_contacts": mobilepay_contacts,
+        "dismissed_items": dismissed_items,
+        "posts": [compact_post(p) for p in (data.get("postSummaries") or [])[:20] if isinstance(p, dict)],
     }

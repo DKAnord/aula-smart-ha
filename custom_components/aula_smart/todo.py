@@ -19,13 +19,18 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from .const import DOMAIN, MAX_ACTION_ID_LENGTH
 from .coordinator import AulaSmartCoordinator
 from .sensor_helpers import device_info, prefix_child_title
-from .slug_helpers import iter_unique_child_names, mask_phone_numbers
+from .slug_helpers import (
+    action_known_phones,
+    iter_unique_child_names,
+    mask_phone_numbers,
+    public_mobilepay_box,
+)
 
 
 def _action_to_todo(action: dict[str, Any], completed_ids: dict[str, str]) -> TodoItem:
     aid = str(action.get("id") or "").strip()
-    raw_phone = action.get("rsvpPhone") or action.get("rsvp_phone")
-    title = mask_phone_numbers(action.get("title") or "Husk", known_phone=raw_phone)
+    known = action_known_phones(action)
+    title = mask_phone_numbers(action.get("title") or "Husk", known_phone=known)
     child = str(action.get("child") or "").strip()
     summary = prefix_child_title(child, title)
     raw_due = action.get("deadline") or action.get("date")
@@ -38,19 +43,20 @@ def _action_to_todo(action: dict[str, Any], completed_ids: dict[str, str]) -> To
 
     desc_parts: list[str] = []
     time_place = (
-        mask_phone_numbers(action["timePlace"], known_phone=raw_phone).strip()
+        mask_phone_numbers(action["timePlace"], known_phone=known).strip()
         if action.get("timePlace")
         else ""
     )
     if time_place:
         desc_parts.append(f"Tid/sted: {time_place}")
-    if action.get("mobilePayBox"):
+    public_box = public_mobilepay_box(action.get("mobilePayBox") or action.get("mobilepay_box"))
+    if public_box:
         amt = f" ({action['amountDkk']} kr.)" if action.get("amountDkk") else ""
-        desc_parts.append(f"MobilePay Box: {action['mobilePayBox']}{amt}")
+        desc_parts.append(f"MobilePay Box: {public_box}{amt}")
     elif action.get("amountDkk"):
         desc_parts.append(f"Beløb: {action['amountDkk']} kr.")
     quote = (
-        mask_phone_numbers(action["quote"], known_phone=raw_phone).strip()
+        mask_phone_numbers(action["quote"], known_phone=known).strip()
         if action.get("quote")
         else ""
     )

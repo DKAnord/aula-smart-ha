@@ -15,7 +15,7 @@ from homeassistant.util import dt as dt_util
 from .const import DOMAIN
 from .coordinator import AulaSmartCoordinator
 from .sensor_helpers import device_info
-from .slug_helpers import mask_phone_numbers
+from .slug_helpers import action_known_phones, mask_phone_numbers, public_mobilepay_box
 
 _TYPE_ICON = {
     "tur": "🚌",
@@ -52,6 +52,7 @@ class AulaSmartCalendar(CoordinatorEntity[AulaSmartCoordinator], CalendarEntity)
     _attr_has_entity_name = True
     _attr_name = "Skolekalender"
     _attr_icon = "mdi:calendar-school"
+    _unrecorded_attributes = frozenset({"message", "location", "description"})
 
     def __init__(self, coordinator: AulaSmartCoordinator, entry: ConfigEntry) -> None:
         super().__init__(coordinator)
@@ -110,8 +111,8 @@ def _action_to_calendar_event(action: dict[str, Any]) -> CalendarEvent | None:
     atype = str(action.get("type") or "husk")
     icon = _TYPE_ICON.get(atype, "📌")
     child = str(action.get("child") or "").strip()
-    raw_phone = action.get("rsvpPhone") or action.get("rsvp_phone")
-    title = mask_phone_numbers(action.get("title") or "", known_phone=raw_phone).strip()
+    known = action_known_phones(action)
+    title = mask_phone_numbers(action.get("title") or "", known_phone=known).strip()
     prefix = f"{icon} {child}: " if child else f"{icon} "
     summary = f"{prefix}{title}"[:160]
 
@@ -119,16 +120,19 @@ def _action_to_calendar_event(action: dict[str, Any]) -> CalendarEvent | None:
     if action.get("deadline") and action.get("date") and action["deadline"] != action["date"]:
         desc_lines.append(f"Frist: {action['deadline']}")
     time_place = (
-        mask_phone_numbers(action["timePlace"], known_phone=raw_phone).strip()
+        mask_phone_numbers(action["timePlace"], known_phone=known).strip()
         if action.get("timePlace")
         else ""
     )
     if time_place:
         desc_lines.append(f"Tid/sted: {time_place}")
-    if action.get("mobilePayBox"):
-        desc_lines.append(f"MobilePay Box: {action['mobilePayBox']}")
+    public_box = public_mobilepay_box(action.get("mobilePayBox") or action.get("mobilepay_box"))
+    if public_box:
+        desc_lines.append(f"MobilePay Box: {public_box}")
+    elif action.get("amountDkk"):
+        desc_lines.append(f"Beløb: {action['amountDkk']} kr.")
     quote = (
-        mask_phone_numbers(action["quote"], known_phone=raw_phone).strip()
+        mask_phone_numbers(action["quote"], known_phone=known).strip()
         if action.get("quote")
         else ""
     )

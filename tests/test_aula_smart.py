@@ -736,7 +736,7 @@ class TestCollectorAndEntities(unittest.TestCase):
 
     def test_platforms_include_binary_sensor_and_button(self) -> None:
         manifest = json.loads((COMP_DIR / "manifest.json").read_text("utf-8"))
-        self.assertEqual(self.const_mod.VERSION, "0.6.6")
+        self.assertEqual(self.const_mod.VERSION, "0.6.7")
         self.assertEqual(manifest["version"], self.const_mod.VERSION)
         for platform in ("sensor", "todo", "calendar", "binary_sensor", "button"):
             self.assertIn(platform, self.const_mod.PLATFORMS)
@@ -1442,6 +1442,10 @@ class TestCollectorAndEntities(unittest.TestCase):
         self.assertEqual(fmt("Sofie Hansen"), "Sofie")
         self.assertEqual(fmt("Far"), "Far")
         self.assertEqual(fmt("Sofie Hansen (Kontaktperson i klubben)"), "Sofie")
+        self.assertEqual(fmt("Mormor (20304050)"), "Mormor")
+        self.assertEqual(fmt("Anders (+45 20 30 40 50)"), "Anders")
+        self.assertIsNone(fmt("+4520304050"))
+        self.assertIsNone(fmt("20304050"))
         long_word = fmt("ChristofferAlexanderHansen")
         self.assertIsNotNone(long_word)
         self.assertLessEqual(len(long_word), 16)
@@ -5505,10 +5509,17 @@ class TestDaycareMultiChildAndFeedbackFlow(unittest.TestCase):
             "Svensk kontakt +46 70 123 45 67",
             "Link sms:+4520304050?body=Ja%20tak",
             "Ring tel:20304050",
+            "SMS/20304050",
+            "tlf./20 30 40 50",
+            "SMS 20 30-40 50",
+            "Tlf 2030.4050",
+            "Ring (20) 30 40 50",
+            "Kontakt 2030-4050",
+            "Ring 20  30  40  50",
         ):
             masked = slug_mod.mask_phone_numbers(raw)
             self.assertIn(slug_mod.PHONE_MASK, masked, raw)
-            self.assertNotIn("20304050", masked.replace(" ", "").replace("-", "").replace(".", ""), raw)
+            self.assertNotIn("20304050", masked.replace(" ", "").replace("-", "").replace(".", "").replace("(", "").replace(")", ""), raw)
             self.assertNotIn("701234567", masked.replace(" ", ""), raw)
 
         # Explicit known_phone catches non-standard spacing, short numbers, and +45 prefix cleanly
@@ -5531,18 +5542,21 @@ class TestDaycareMultiChildAndFeedbackFlow(unittest.TestCase):
         self.assertLessEqual(len(compact_trunc["quote"]), 200)
         self.assertNotIn("2030", compact_trunc["quote"])
 
-        # 2) Dates, times, MobilePay boxes, amounts, postcodes & URL numeric paths preserved
+        # 2) Dates, times, year ranges, MobilePay boxes, amounts, postcodes & URL numeric paths preserved
         for safe_text in (
             "Frist 2026-12-28 kl. 08:00-13:15",
             "Dato 14.12.2026 eller 14/12/2026",
             "Skole 08.00-13.15",
+            "Skoleåret 2026-2027",
+            "Årsplan 2025-2026",
+            "Periode 2020-2025",
             "MobilePay Box 1234AB (554433) · 1.250 kr.",
             "Skolegade 12, 8000 Aarhus",
             "Se https://example.invalid/12345678",
         ):
             self.assertEqual(slug_mod.mask_phone_numbers(safe_text), safe_text, safe_text)
 
-        # 3) Zero raw phone digits across sensors, calendar, todo & child status; WS rich_data preserves RSVP
+        # 3) Zero raw phone digits across sensors, calendar, todo & child status; WS rich_data preserves RSVP & MP phones
         active_action = {
             "id": "rsvp_1",
             "child": "Emil",
@@ -5559,14 +5573,42 @@ class TestDaycareMultiChildAndFeedbackFlow(unittest.TestCase):
             "amountDkk": 50,
             "quote": "Giv besked på SMS 20 30 40 50 senest fredag.",
         }
+        mp_phone_action = {
+            "id": "mp_phone_1",
+            "child": "Emil",
+            "date": "2026-12-15",
+            "deadline": "2026-12-13",
+            "type": "betaling",
+            "stream": "parent_task",
+            "completionKind": "udfoert",
+            "title": "Klassekasse",
+            "mobilePayBox": "20304050",
+            "amountDkk": 65,
+            "quote": "Send 65 kr. via MobilePay 20304050 senest fredag.",
+        }
+        mp_numeric_box_action = {
+            "id": "mp_box_num",
+            "child": "Emil",
+            "date": "2026-12-15",
+            "type": "betaling",
+            "stream": "parent_task",
+            "completionKind": "udfoert",
+            "title": "Turbetaling",
+            "mobilePayBox": "54321",
+            "amountDkk": 40,
+            "quote": "MobilePay Box 54321.",
+        }
         dismissed_action = {
             "id": "rsvp_old",
             "child": "Emil",
             "date": "2026-12-15",
             "type": "svarfrist",
             "stream": "parent_task",
-            "title": "Skjult opgave",
+            "title": "Skjult opgave 99 88 77 66",
+            "timePlace": "Ring/99887766",
+            "quote": "Send 99887766",
             "rsvpPhone": "+4599887766",
+            "mobilePayBox": "99887766",
             "smsRsvpHref": "sms:+4599887766",
         }
         bad_action = {
@@ -5587,9 +5629,9 @@ class TestDaycareMultiChildAndFeedbackFlow(unittest.TestCase):
             data={
                 "today": "2026-12-11",
                 "activeDay": "2026-12-11",
-                "actions": [active_action, dismissed_action, bad_action],
-                "husk": [active_action],
-                "parentTasks": [active_action],
+                "actions": [active_action, mp_phone_action, mp_numeric_box_action, dismissed_action, bad_action],
+                "husk": [active_action, mp_phone_action, mp_numeric_box_action],
+                "parentTasks": [active_action, mp_phone_action, mp_numeric_box_action],
                 "postSummaries": [
                     {
                         "id": "post_1",
@@ -5612,24 +5654,46 @@ class TestDaycareMultiChildAndFeedbackFlow(unittest.TestCase):
             self.assertNotIn("rsvp_phone", blob)
             self.assertNotIn("sms_rsvp_href", blob)
             self.assertNotIn("sms:", blob.lower())
+        parent_blob = json.dumps(sensor_mod.AulaParentTasksSensor(coord, entry).extra_state_attributes, ensure_ascii=False)
+        self.assertIn("1234AB", parent_blob)
+        self.assertIn("54321", parent_blob)
 
+        self.assertTrue(
+            {"message", "location", "description"}.issubset(cal_mod.AulaSmartCalendar._unrecorded_attributes)
+        )
         cal = cal_mod.AulaSmartCalendar(coord, entry)
-        ev = cal._build_events()[0]
+        events = {ev.uid: ev for ev in cal._build_events()}
+        ev = events["rsvp_1"]
         for field in (ev.summary, ev.description or "", ev.location or ""):
             self.assertNotIn("20304050", field.replace(" ", ""))
             self.assertNotIn("RSVP tlf", field)
+        ev_mp = events["mp_phone_1"]
+        self.assertNotIn("20304050", (ev_mp.description or "").replace(" ", ""))
+        self.assertIn("Beløb: 65 kr.", ev_mp.description or "")
+        self.assertIn("MobilePay Box: 1234AB", ev.description or "")
+        self.assertIn("MobilePay Box: 54321", events["mp_box_num"].description or "")
 
-        todo_item = todo_mod.AulaParentTasksTodo(coord, entry).todo_items[0]
+        todo_items = {ti.uid: ti for ti in todo_mod.AulaParentTasksTodo(coord, entry).todo_items}
+        todo_item = todo_items["rsvp_1"]
         for field in (todo_item.summary, todo_item.description or ""):
             self.assertNotIn("20304050", field.replace(" ", ""))
             self.assertNotIn("SMS/Tlf", field)
+        todo_mp = todo_items["mp_phone_1"]
+        self.assertNotIn("20304050", (todo_mp.description or "").replace(" ", ""))
+        self.assertIn("Beløb: 65 kr.", todo_mp.description or "")
+        self.assertIn("MobilePay Box: 1234AB", todo_item.description or "")
+        self.assertIn("MobilePay Box: 54321", todo_items["mp_box_num"].description or "")
 
         class _FakeStates:
             def get(self, eid):
                 return SimpleNamespace(
                     entity_id=eid,
                     state="Kommet",
-                    attributes={"comment": "Ring far på 20 30 40 50"},
+                    attributes={
+                        "comment": "Ring far på 20 30 40 50",
+                        "location": "Legeplads (tlf 20304050)",
+                        "exitWith": "Mormor (20304050)",
+                    },
                 )
 
             def async_all(self, _d=None):
@@ -5641,6 +5705,8 @@ class TestDaycareMultiChildAndFeedbackFlow(unittest.TestCase):
             [{"name": "Emil", "sensor_entity_id": "sensor.emil", "calendar_entity_id": "", "institution_type": "school"}],
         )
         self.assertNotIn("20304050", (statuses[0]["comment"] or "").replace(" ", ""))
+        self.assertNotIn("20304050", (statuses[0]["location"] or "").replace(" ", ""))
+        self.assertEqual(statuses[0]["picked_up_short"], "Mormor")
 
         rich = asyncio.run(rich_mod.async_collect_rich_data(hass, coord))
         self.assertEqual(
@@ -5652,6 +5718,11 @@ class TestDaycareMultiChildAndFeedbackFlow(unittest.TestCase):
                 }
             },
         )
+        self.assertEqual(rich["mobilepay_contacts"], {"mp_phone_1": "20304050"})
+        dismissed_blob = json.dumps(rich["dismissed_items"], ensure_ascii=False)
+        self.assertNotIn("99887766", dismissed_blob.replace(" ", ""))
+        posts_blob = json.dumps(rich["posts"], ensure_ascii=False)
+        self.assertNotIn("20304050", posts_blob.replace(" ", ""))
 
 
 if __name__ == "__main__":

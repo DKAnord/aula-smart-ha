@@ -15,7 +15,7 @@ from .const import (
     CONF_CHILD_CALENDAR, CONF_CHILD_INSTITUTION_TYPE, CONF_CHILD_NAME,
     CONF_CHILD_SENSOR, INST_PROFILE_IDS_KEY, MAX_COMMENT_LENGTH, MAX_LESSONS_PER_DAY,
 )
-from .slug_helpers import mask_phone_numbers, match_calendar_for_child
+from .slug_helpers import PHONE_MASK, is_phone_mobilepay_value, mask_phone_numbers, match_calendar_for_child
 
 _LOGGER = logging.getLogger(__name__)
 _AULA_ATTR_MARKERS = frozenset({"ugeplan", "ugeplan_next", "checkInTime", "checkOutTime", "entryTime", "exitTime"})
@@ -207,10 +207,16 @@ def format_picked_up_short(raw: Any) -> str | None:
     if not (text := _clean_attr_str(raw)):
         return None
     for match in reversed(_PAREN_ROLE_RE.findall(text)):
-        if (role := match.strip()) and len(role) <= 14:
+        role = match.strip()
+        if role and len(role) <= 14 and not is_phone_mobilepay_value(role) and mask_phone_numbers(role) == role:
             return role
-    first = text.split()[0].strip(" ,;:-()")
-    return None if not first else (first[:15].rstrip() + "…" if len(first) > 16 else first)
+    cleaned = mask_phone_numbers(text)
+    for token in cleaned.split():
+        cand = token.strip(" ,;:-()")
+        if not cand or PHONE_MASK in cand or is_phone_mobilepay_value(cand) or mask_phone_numbers(cand) != cand:
+            continue
+        return cand[:15].rstrip() + "…" if len(cand) > 16 else cand
+    return None
 
 
 def _is_state_available(state: Any) -> bool:
@@ -241,7 +247,7 @@ def collect_children_status(
             "check_in": _clean_attr_str(attrs.get("checkInTime")), "check_out": _clean_attr_str(attrs.get("checkOutTime")),
             "expected_in": _clean_attr_str(attrs.get("entryTime")), "expected_out": _clean_attr_str(attrs.get("exitTime")),
             "picked_up_short": picked_up_short,
-            "location": _clean_attr_str(attrs.get("location")),
+            "location": mask_phone_numbers(_clean_attr_str(attrs.get("location"))) if attrs.get("location") else None,
             "comment": _clean_attr_str(mask_phone_numbers(raw_comment), MAX_COMMENT_LENGTH) if raw_comment else None,
         })
     return statuses
@@ -350,7 +356,7 @@ async def _async_fetch_timetable_bundle(
         if not date_iso:
             continue
         _, end_hhmm = _parse_event_dt(ev.get("end"))
-        loc = str(ev.get("location") or "").strip()
+        loc = mask_phone_numbers(str(ev.get("location") or "").strip()).strip()
         raw_by_date.setdefault(date_iso, []).append({
             "subject": _clean_lesson_subject(summary)[:60], "start": start_hhmm,
             "end": end_hhmm, "note": loc[:60] if loc else None,
