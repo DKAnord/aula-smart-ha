@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.6.8 - Code-review-hærdning: storage-retry, frister, skema- & titelgrænser
 
 - **Storage- & fallback-sikkerhed (`AS-01`, `AS-02`, `AS-05`):** Rejser nu `ConfigEntryNotReady` (automatisk HA setup-retry) ved operationelle `.storage`-læsefejl i stedet for at starte med tom state (mens korrupt JSON stadig gendannes), afgrænser engine-only fallback til engine-only snapshots, og omdanner ugyldige `/health`-capability-blokke til `EngineConnectionError`.
 - **Søskende-, AI- & fristrettelser (`AS-03`, `AS-04`, `AS-06`, `AS-07`):** Scoper automatiske note-ID'er til barnet, bevarer eksplicit tom `enabled_gear_rules` i AI week-plan kald, medtager `deadline` i `urgent`-klassificering, og bevarer separat redigerbar `deadline` (normaliseret til `YYYY-MM-DD`) gennem slip-review og `save_draft`.

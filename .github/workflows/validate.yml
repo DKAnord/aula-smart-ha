@@ -88,7 +88,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: DKAnord/aula-local-engine
-          ref: 0ed5f121b153792ac157f76d4c4edbce3d5589ba
+          ref: c564a0608454250d053a93502b4176c4a4b0afbc
           path: aula-local-engine
       - uses: actions/setup-python@v5
         with:
