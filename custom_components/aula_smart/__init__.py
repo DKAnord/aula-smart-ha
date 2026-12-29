@@ -202,6 +202,14 @@ def _get_first_coordinator(hass: HomeAssistant) -> AulaSmartCoordinator:
     raise HomeAssistantError("Aula Smart (Local) is not configured yet.")
 
 
+def _default_note_id(content: bytes, child: str | None) -> str:
+    """Keep automatic note replacements local to the intended child."""
+    digest = hashlib.sha256(content)
+    if child and child.strip():
+        digest.update(b"\x00child\x00" + child.strip().casefold().encode("utf-8"))
+    return digest.hexdigest()[:16]
+
+
 def _register_services(hass: HomeAssistant) -> None:
     if hass.services.has_service(DOMAIN, SERVICE_REFRESH):
         return
@@ -243,9 +251,7 @@ def _register_services(hass: HomeAssistant) -> None:
             ) from None
 
         if save_as_note:
-            note_id = call.data.get("note_id") or hashlib.sha256(
-                text.encode("utf-8")
-            ).hexdigest()[:16]
+            note_id = call.data.get("note_id") or _default_note_id(text.encode("utf-8"), child)
             await coordinator.async_add_note(
                 note_id=str(note_id),
                 text=text,
@@ -288,7 +294,7 @@ def _register_services(hass: HomeAssistant) -> None:
         if save_as_note and result.get("actions"):
             note_id = str(
                 call.data.get("note_id")
-                or hashlib.sha256(content_bytes).hexdigest()[:16]
+                or _default_note_id(content_bytes, child)
             )
             extracted_summary = "\n".join(
                 str(a.get("quote") or a.get("title") or "")

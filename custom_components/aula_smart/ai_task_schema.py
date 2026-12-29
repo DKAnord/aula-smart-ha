@@ -7,7 +7,6 @@ import json
 from typing import Any
 
 from .ai_task_helpers import (
-    _action_due_date,
     _build_event_list,
     _format_handling_line,
     _format_plain_summary,
@@ -107,7 +106,9 @@ def shape_structured_response(
     except ValueError:
         tomorrow_iso = today_iso
     is_urgent = any(
-        (due := _action_due_date(a)) and today_iso <= due <= tomorrow_iso for a in actions
+        str(action.get(key) or "")[:10] in (today_iso, tomorrow_iso)
+        for action in actions
+        for key in ("date", "deadline")
     )
 
     has_relevance_field = any(

@@ -61,6 +61,8 @@ class AulaLocalEngineClient:
             raise EngineConnectionError("Unexpected /health response")
         ocr = data.get("ocr") or {}
         onnx = data.get("onnxGate") or {}
+        if not isinstance(ocr, dict) or not isinstance(onnx, dict):
+            raise EngineConnectionError("Unexpected /health capabilities")
         return EngineHealth(
             ok=True,
             engine=str(data.get("engine", "aula-local-engine")),

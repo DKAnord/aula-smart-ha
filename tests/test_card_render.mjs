@@ -1737,6 +1737,7 @@ for (const layout of layouts) {
       draft_actions: [
         {
           title: "Betal 75 kr. til klassekassen",
+          deadline: "2026-12-14",
           date: "2026-12-18",
           type: "betaling",
           mobilepay_box: "4455AB",
@@ -1884,6 +1885,9 @@ for (const layout of layouts) {
   await scanCard._saveSlipDrafts();
   const saveDraftCall = scanWsCalls.find((c) => c.type === "aula_smart/save_draft");
   assert.ok(saveDraftCall && saveDraftCall.items.length === 1, "save_draft must be called with 1 item");
+  assert.strictEqual(saveDraftCall.items[0].date, "2026-12-18");
+  assert.strictEqual(saveDraftCall.items[0].deadline, "2026-12-14");
+  assert.ok(scanReviewBody.includes('data-field="deadline"'), "Separate deadline must be editable");
   assert.strictEqual(saveDraftCall.items[0].mobilepay_box, "4455AB", "save_draft must preserve mobilepay_box");
   assert.strictEqual(saveDraftCall.items[0].rsvp_phone, "+4520304050", "save_draft must preserve rsvp_phone");
   assert.strictEqual(saveDraftCall.items[0].amount_dkk, 75, "save_draft must preserve amount_dkk");

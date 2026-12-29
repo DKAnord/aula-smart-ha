@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- **Storage- & fallback-sikkerhed (`AS-01`, `AS-02`, `AS-05`):** Rejser nu `ConfigEntryNotReady` (automatisk HA setup-retry) ved operationelle `.storage`-læsefejl i stedet for at starte med tom state (mens korrupt JSON stadig gendannes), afgrænser engine-only fallback til engine-only snapshots, og omdanner ugyldige `/health`-capability-blokke til `EngineConnectionError`.
+- **Søskende-, AI- & fristrettelser (`AS-03`, `AS-04`, `AS-06`, `AS-07`):** Scoper automatiske note-ID'er til barnet, bevarer eksplicit tom `enabled_gear_rules` i AI week-plan kald, medtager `deadline` i `urgent`-klassificering, og bevarer separat redigerbar `deadline` (normaliseret til `YYYY-MM-DD`) gennem slip-review og `save_draft`.
+- **Skema- & payload-paritet (`SP-05`-spejl, `AE-06`, `AS-08`):** Fletter kun tilstødende lektioner i `aula_collector.py` når noter er kompatible (aflyste/forskellige noter holdes adskilt, mens manglende rum-note på fortsættelsesblokke fortsat flettes), trunkerer overdimensionerede Aula-titler/`id`/`publishedAt` til motorens 256-tegns grænse mens den fulde titel bevares HTML-escaped i `html`, og tilføjer et fastlåst `engine-contract` CI-job mod `aula-local-engine`.
+
 ## 0.6.7 - HACS-review: telefonbaseret MobilePay, maskeringsfinpudsning & Recorder-beskyttelse
 
 - **MobilePay-telefonnumre ude af entitetsattributter (`phone_privacy.py`, `sensor_helpers.py`, `calendar.py`, `todo.py`, `rich_data.py`, `aula-smart-card.js`):** Udelader 8-cifrede (og `+CC`/`00CC`) telefonbaserede `mobilePayBox`-værdier fra `mobilepay_box`-sensorattributten samt kalender- og To-Do-beskrivelser (`Beløb: X kr.` bevares); ægte bokskoder som `1234AB` og `54321` forbliver uændrede. Telefonbaserede MobilePay-numre leveres i stedet via `aula_smart/get_rich_data` (`mobilepay_contacts`) og lægges ind i kortet, så kopier-knappen virker uændret.

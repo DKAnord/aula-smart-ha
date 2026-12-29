@@ -170,10 +170,8 @@ class AulaLocalAITaskEntity(
             reconcile_fn = getattr(self.coordinator.client, "async_reconcile", None)
             if is_weekplan and sections and callable(reconcile_fn):
                 week_key = "naeste_uge" if wants_next_week else "denne_uge"
-                gear_rules = list(
-                    self.coordinator._opt(CONF_ENABLED_GEAR_RULES, DEFAULT_GEAR_RULES)
-                    or DEFAULT_GEAR_RULES
-                )
+                configured = self.coordinator._opt(CONF_ENABLED_GEAR_RULES, DEFAULT_GEAR_RULES)
+                gear_rules = list(DEFAULT_GEAR_RULES if configured is None else configured)
                 children_payload: list[dict[str, Any]] = []
                 for idx, (child_name, sec_text, _sec_subj) in enumerate(sections):
                     normalized_text = restore_flattened_linebreaks(sec_text)

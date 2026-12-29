@@ -77,3 +77,32 @@ jobs:
         run: |
           ! git ls-files -z -- ':!.github/workflows/validate.yml' \
             | xargs -0 grep -IEni "192\.168\.|ntfy\.sh"
+
+  engine-contract:
+    name: Live engine contract tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: aula-smart-ha
+      - uses: actions/checkout@v4
+        with:
+          repository: DKAnord/aula-local-engine
+          ref: 0ed5f121b153792ac157f76d4c4edbce3d5589ba
+          path: aula-local-engine
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Build pinned aula-local-engine
+        working-directory: aula-local-engine/aula_local_engine
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build
+      - name: Install Python test deps
+        run: pip install aiohttp pyyaml
+      - name: Run unit tests against live sibling engine
+        working-directory: aula-smart-ha
+        run: python3 -m unittest discover -s tests -p "test_*.py" -v

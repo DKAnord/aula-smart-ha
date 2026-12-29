@@ -11,6 +11,7 @@ from typing import Any
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import CALLBACK_TYPE, Event, HomeAssistant, callback
+from homeassistant.exceptions import ConfigEntryNotReady
 from homeassistant.helpers.event import async_call_later, async_track_state_change_event
 from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
@@ -95,9 +96,12 @@ class AulaSmartCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         """Restore last-good result, notes, completed/dismissed marks, and manual actions."""
         try:
             stored = await self._store.async_load()
-        except Exception as err:  # noqa: BLE001
-            _LOGGER.warning("Failed to load Aula Smart storage (%s); starting with empty defaults", err)
+        except ValueError:
+            _LOGGER.warning("Invalid Aula Smart storage data, starting with empty defaults")
             return
+        except Exception:
+            # A refresh writes the entire snapshot. Do not overwrite unread state.
+            raise ConfigEntryNotReady("Could not read Aula Smart storage. Retry setup.") from None
         if not isinstance(stored, dict):
             return
         if isinstance(stored.get("last_good"), dict):
@@ -259,7 +263,7 @@ class AulaSmartCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 self._last_health = health
             except EngineConnectionError as err:
                 safe_err = sanitize_last_error(err) or "engine_error"
-                if self._last_good is not None:
+                if self._last_good is not None and self._last_good.get("engine_only") is True:
                     return {
                         **self._last_good,
                         "engine_degraded": True,

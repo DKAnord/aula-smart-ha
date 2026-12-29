@@ -191,7 +191,20 @@ def _consolidate_day_lessons(raw_items: list[dict[str, Any]]) -> list[dict[str, 
     for item in sorted(deduped.values(), key=lambda x: (x["start"] or "99:99", x["subject"].lower())):
         subj_key = item["subject"].lower()
         prev = last_by_subj.get(subj_key)
-        if prev is not None and prev["end"] and item["start"] and prev["end"] == item["start"]:
+        prev_note = (prev.get("note") or "").strip() if prev is not None else ""
+        item_note = (item.get("note") or "").strip()
+        notes_compatible = (
+            prev_note == item_note
+            or (not prev_note and "aflyst" not in item_note.lower())
+            or (not item_note and "aflyst" not in prev_note.lower())
+        )
+        if (
+            prev is not None
+            and prev["end"]
+            and item["start"]
+            and prev["end"] == item["start"]
+            and notes_compatible
+        ):
             if item["end"] and item["end"] > prev["end"]:
                 prev["end"] = item["end"]
             prev["note"] = prev["note"] or item["note"]
@@ -404,6 +417,17 @@ async def _async_get_institution_profile_ids(hass: HomeAssistant) -> list[str]:
     return ids
 
 
+def _bound_post_title_and_html(
+    title: str, body_html: str, max_len: int = 256
+) -> tuple[str, str]:
+    """Bound post/message titles to engine limits while keeping full text in html."""
+    if len(title) <= max_len:
+        return title, body_html
+    escaped = f"<p>{html.escape(title)}</p>"
+    combined = f"{escaped}\n{body_html}" if body_html else escaped
+    return title[:max_len], combined
+
+
 async def _async_fetch_aula_posts_readonly(hass: HomeAssistant) -> list[dict[str, Any]]:
     """Fetch recent Aula posts strictly read-only (GET) via aula.api_call."""
     if not hass.services.has_service("aula", "api_call"):
@@ -416,7 +440,14 @@ async def _async_fetch_aula_posts_readonly(hass: HomeAssistant) -> list[dict[str
             title, content = str(p.get("title") or "").strip(), p.get("content")
             body = str(content.get("html") or "") if isinstance(content, dict) else str(content or "")
             if title or body:
-                out.append({"id": pid, "kind": "post", "publishedAt": str(p.get("publishAt") or p.get("timestamp") or ""), "title": title, "html": body})
+                bounded_title, bounded_body = _bound_post_title_and_html(title, body)
+                out.append({
+                    "id": pid[:256],
+                    "kind": "post",
+                    "publishedAt": str(p.get("publishAt") or p.get("timestamp") or "")[:256],
+                    "title": bounded_title,
+                    "html": bounded_body,
+                })
     return out
 
 
@@ -433,7 +464,14 @@ async def _async_fetch_aula_messages_readonly(hass: HomeAssistant) -> list[dict[
                 pub, txt = str(latest.get("sendDateTime") or pub), latest.get("text")
                 body_html = str(txt.get("html") or txt.get("text") or "") if isinstance(txt, dict) else str(txt or "")
             if subject or body_html:
-                out.append({"id": tid, "kind": "message", "publishedAt": pub, "title": subject, "html": body_html})
+                bounded_subj, bounded_body = _bound_post_title_and_html(subject, body_html)
+                out.append({
+                    "id": tid[:256],
+                    "kind": "message",
+                    "publishedAt": pub[:256],
+                    "title": bounded_subj,
+                    "html": bounded_body,
+                })
     return out
 
 

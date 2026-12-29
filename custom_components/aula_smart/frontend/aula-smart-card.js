@@ -1935,6 +1935,12 @@ class AulaSmartCard extends HTMLElement {
           include: true,
           title: String(d.title || "").trim(),
           date: String(d.date || d.deadline || "").slice(0, 10),
+          deadline:
+            d.date &&
+            d.deadline &&
+            String(d.date).slice(0, 10) !== String(d.deadline).slice(0, 10)
+              ? String(d.deadline).slice(0, 10)
+              : undefined,
           type: TYPE_META[d.type] ? d.type : "husk",
           child: String(d.child || effectiveChild || ""),
           time_place: String(d.time_place || d.timePlace || ""),
@@ -2025,7 +2031,7 @@ class AulaSmartCard extends HTMLElement {
         return {
           title: String(d.title).trim(),
           date: d.date || undefined,
-          deadline: isParent ? d.date || undefined : undefined,
+          deadline: d.deadline || (isParent ? d.date || undefined : undefined),
           type: d.type || "husk",
           child: d.child || effectiveChild || "",
           time_place: d.time_place || undefined,
@@ -3712,6 +3718,7 @@ class AulaSmartCard extends HTMLElement {
                 <select class="draft-input" data-action="draft-field" data-field="type" data-idx="${idx}" aria-label="Type for punkt ${idx + 1}">${typeOpts}</select>
                 <select class="draft-input" data-action="draft-field" data-field="child" data-idx="${idx}" aria-label="Barn for punkt ${idx + 1}">${cOpts}</select>
               </div>
+              ${d.deadline !== undefined ? `<label>Frist <input type="date" class="draft-input" data-action="draft-field" data-field="deadline" data-idx="${idx}" aria-label="Frist for punkt ${idx + 1}" value="${esc(d.deadline)}" /></label>` : ""}
               ${metaChips.length > 0 ? `<div class="chips">${metaChips.join("")}</div>` : ""}
               ${d.quote ? `<div class="draft-quote">"${esc(d.quote)}"</div>` : ""}
             </div>

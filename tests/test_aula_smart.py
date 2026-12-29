@@ -111,8 +111,12 @@ def _install_ha_stubs() -> None:
     class HomeAssistantError(Exception):
         pass
 
+    class ConfigEntryNotReady(HomeAssistantError):
+        pass
+
     exc_mod = types.ModuleType("homeassistant.exceptions")
     exc_mod.HomeAssistantError = HomeAssistantError
+    exc_mod.ConfigEntryNotReady = ConfigEntryNotReady
 
     flow_mod = types.ModuleType("homeassistant.data_entry_flow")
     flow_mod.FlowResult = dict
