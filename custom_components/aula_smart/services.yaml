@@ -46,6 +46,9 @@ parse_text:
       name: Unique note ID (optional)
       description: Optional stable identifier to replace an existing saved note.
       required: false
+      visible:
+        field: save_as_note
+        value: true
       selector:
         text: {}
 
@@ -88,5 +91,8 @@ parse_media:
       name: Unique note ID (optional)
       description: Optional stable identifier to replace an existing saved note.
       required: false
+      visible:
+        field: save_as_note
+        value: true
       selector:
         text: {}

@@ -44,7 +44,12 @@ class AulaSmartCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
     def __init__(self, hass: HomeAssistant, entry: ConfigEntry, client: AulaLocalEngineClient) -> None:
         self.entry, self.client = entry, client
-        self._store: Store[dict[str, Any]] = Store(hass, STORAGE_VERSION, f"{DOMAIN}.{entry.entry_id}")
+        try:
+            self._store: Store[dict[str, Any]] = Store(
+                hass, STORAGE_VERSION, f"{DOMAIN}.{entry.entry_id}", owner=entry
+            )
+        except TypeError:
+            self._store = Store(hass, STORAGE_VERSION, f"{DOMAIN}.{entry.entry_id}")
         self._last_input_hash: str | None = None
         self._last_good: dict[str, Any] | None = None
         self._last_snapshot: dict[str, Any] | None = None
